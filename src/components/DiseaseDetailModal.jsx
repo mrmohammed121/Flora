@@ -32,7 +32,7 @@ export default function DiseaseDetailModal({ disease: rawDisease, isOpen, onClos
     }
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = 'auto';
+      document.body.style.overflow = '';
     };
   }, [isOpen, onClose]);
 

@@ -113,7 +113,7 @@ export default function ScanHistoryModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-sm animate-fade-in overflow-y-auto">
       <div
-        className="relative w-full max-w-4xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-7 shadow-2xl my-6 transition-all max-h-[92vh] flex flex-col"
+        className="relative w-full max-w-4xl bg-white dark:bg-[#071f14] border border-emerald-900/10 dark:border-emerald-800/30 rounded-3xl p-5 sm:p-7 shadow-2xl my-6 transition-all max-h-[92vh] flex flex-col font-sans"
         role="dialog"
         aria-modal="true"
         aria-label="Scan History & Recovery Tracker"

@@ -102,7 +102,7 @@ export default function WeatherAlert() {
 
   return (
     <div
-      className={`rounded-2xl p-4 sm:p-5 border bg-gradient-to-r ${bannerBg} shadow-sm dark:shadow-md transition-all duration-300 mb-6`}
+      className={`rounded-2xl p-4 sm:p-5 border bg-gradient-to-r ${bannerBg} shadow-sm dark:shadow-md transition-all duration-300 my-16 sm:my-20 lg:my-24`}
       role="region"
       aria-label="Microclimate Outbreak Risk"
     >
@@ -147,9 +147,9 @@ export default function WeatherAlert() {
       </div>
 
       {/* Weather Metrics & Outbreak Banner */}
-      <div className="pt-3 grid grid-cols-1 md:grid-cols-12 gap-3 sm:gap-4 items-center">
+      <div className="pt-3 grid grid-cols-1 md:grid-cols-8 lg:grid-cols-12 gap-5 lg:gap-6 items-center">
         {/* Metric Badges */}
-        <div className="md:col-span-6 grid grid-cols-3 gap-2">
+        <div className="md:col-span-4 lg:col-span-6 grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
           {/* Temperature */}
           <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col justify-between">
             <span className="text-[11px] text-slate-400 flex items-center gap-1">
@@ -185,7 +185,7 @@ export default function WeatherAlert() {
         </div>
 
         {/* Disease Risk Alert Box */}
-        <div className="md:col-span-6">
+        <div className="md:col-span-4 lg:col-span-6">
           <div className={`p-3 rounded-xl border flex items-start gap-2.5 ${badgeStyle}`}>
             <Icon className="w-5 h-5 flex-shrink-0 mt-0.5" />
             <div className="space-y-0.5">

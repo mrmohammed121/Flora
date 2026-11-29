@@ -9,7 +9,15 @@ const AuthContext = createContext({
   login: async () => {},
   register: async () => {},
   logout: async () => {},
-  refreshSession: async () => {}
+  refreshSession: async () => {},
+  signInWithGoogle: async () => {},
+  forgotPassword: async () => {},
+  resetPassword: async () => {},
+  getProfile: async () => {},
+  updateProfile: async () => {},
+  getSavedAdvice: async () => {},
+  saveAdvice: async () => {},
+  deleteAdvice: async () => {}
 });
 
 export function AuthProvider({ children }) {
@@ -39,8 +47,8 @@ export function AuthProvider({ children }) {
     return await authClient.signIn({ email, password });
   };
 
-  const register = async (email, password, name) => {
-    return await authClient.signUp({ email, password, name });
+  const register = async (email, password, name, confirmPassword) => {
+    return await authClient.signUp({ email, password, name, confirmPassword });
   };
 
   const logout = async () => {
@@ -51,8 +59,36 @@ export function AuthProvider({ children }) {
     return await authClient.refreshSession();
   };
 
-  const signInWithGoogle = async () => {
-    return await authClient.signInWithGoogle();
+  const signInWithGoogle = async (payload) => {
+    return await authClient.signInWithGoogle(payload);
+  };
+
+  const forgotPassword = async (email) => {
+    return await authClient.forgotPassword(email);
+  };
+
+  const resetPassword = async (payload) => {
+    return await authClient.resetPassword(payload);
+  };
+
+  const getProfile = async () => {
+    return await authClient.getProfile();
+  };
+
+  const updateProfile = async (profileData) => {
+    return await authClient.updateProfile(profileData);
+  };
+
+  const getSavedAdvice = async () => {
+    return await authClient.getSavedAdvice();
+  };
+
+  const saveAdvice = async (adviceData) => {
+    return await authClient.saveAdvice(adviceData);
+  };
+
+  const deleteAdvice = async (adviceId) => {
+    return await authClient.deleteAdvice(adviceId);
   };
 
   return (
@@ -66,7 +102,14 @@ export function AuthProvider({ children }) {
         register,
         logout,
         refreshSession,
-        signInWithGoogle
+        signInWithGoogle,
+        forgotPassword,
+        resetPassword,
+        getProfile,
+        updateProfile,
+        getSavedAdvice,
+        saveAdvice,
+        deleteAdvice
       }}
     >
       {children}

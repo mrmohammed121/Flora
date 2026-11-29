@@ -1,15 +1,22 @@
 """
-auth.py - JWKS & JWT Authentication Middleware for FloraScan AI & Neon Auth
-Validates EdDSA / Ed25519 / RS256 JWT tokens against Neon's official JWKS endpoint.
-Enforces user data isolation by deriving user identity strictly from cryptographically verified tokens.
+auth.py - Robust Authentication, Password Hashing & JWT Middleware for Krishi Sakha
+Supports:
+1. PBKDF2-HMAC-SHA256 password hashing with cryptographic salt
+2. HS256 JWT token generation and verification
+3. Dual validation: Local secret key & optional remote JWKS
+4. Strict route protection decorators (@require_auth, @optional_auth)
 """
 
 import os
+import time
+import hmac
+import hashlib
+import secrets
 import logging
 from functools import wraps
 from flask import request, jsonify, g
 import jwt
-from jwt import PyJWKClient, ExpiredSignatureError, InvalidTokenError
+from jwt import ExpiredSignatureError, InvalidTokenError
 from dotenv import load_dotenv
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -17,98 +24,107 @@ ROOT_DIR = os.path.dirname(BASE_DIR)
 load_dotenv(os.path.join(ROOT_DIR, ".env"))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
-logger = logging.getLogger("florascan.auth")
+logger = logging.getLogger("krishi_sakha.auth")
+
+# Secret key for HS256 JWT signing - minimum 32 bytes for RFC 7518 security
+AUTH_SECRET_KEY = os.getenv("AUTH_SECRET_KEY", "krishi-sakha-production-auth-jwt-secret-key-32b-secure")
+JWT_ALGORITHM = "HS256"
+JWT_EXPIRATION_SECONDS = 7 * 24 * 3600  # 7 days
 
 JWKS_URL = os.getenv("JWKS_URL")
-AUTH_API_URL = os.getenv("AUTH_API_URL")
-
-# Singleton cached JWKS client (caches keys for 1 hour)
 _jwks_client = None
 
-def get_jwks_client():
-    global _jwks_client
-    url = os.getenv("JWKS_URL")
-    if not url:
-        return None
-    if _jwks_client is None:
-        try:
-            _jwks_client = PyJWKClient(url, cache_jwk_set=True, lifespan=3600)
-            logger.info(f"Initialized PyJWKClient with JWKS_URL: {url}")
-        except Exception as e:
-            logger.error(f"Failed to initialize PyJWKClient: {e}")
-            return None
-    return _jwks_client
+
+def hash_password(password: str) -> str:
+    """Hashes a password using PBKDF2-HMAC-SHA256 with a 16-byte random salt."""
+    salt = secrets.token_bytes(16)
+    kdf = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
+    return f"{salt.hex()}${kdf.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Verifies a plain password against the stored salt$hash string in constant time."""
+    if not stored_hash or "$" not in stored_hash:
+        return False
+    try:
+        salt_hex, kdf_hex = stored_hash.split("$", 1)
+        salt = bytes.fromhex(salt_hex)
+        expected_kdf = bytes.fromhex(kdf_hex)
+        actual_kdf = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
+        return hmac.compare_digest(actual_kdf, expected_kdf)
+    except Exception as e:
+        logger.warning(f"Password verification error: {e}")
+        return False
+
+
+def generate_jwt(user: dict) -> str:
+    """Generates a signed HS256 JWT containing user identity and expiration."""
+    now = int(time.time())
+    payload = {
+        "sub": str(user.get("id")),
+        "id": str(user.get("id")),
+        "email": user.get("email"),
+        "name": user.get("name"),
+        "provider": user.get("provider", "email"),
+        "iat": now,
+        "nbf": now,
+        "exp": now + JWT_EXPIRATION_SECONDS,
+        "iss": "krishi-sakha-api"
+    }
+    return jwt.encode(payload, AUTH_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
 
 def validate_jwt(token: str) -> dict:
     """
-    Validates a JWT against the Neon JWKS endpoint.
-    Checks:
-    - Signature using the matching public key (EdDSA / Ed25519 / RS256)
-    - Expiration (exp)
-    - Not Before (nbf)
-    Returns decoded claims or raises InvalidTokenError / ExpiredSignatureError.
+    Validates a JWT token:
+    1. First tries local HS256 signature using AUTH_SECRET_KEY
+    2. Falls back to JWKS if configured
     """
-    client = get_jwks_client()
-    if not client:
-        raise ValueError("JWKS_URL is not configured in server environment.")
+    # 1. Try local HS256 decoding
+    try:
+        payload = jwt.decode(
+            token,
+            AUTH_SECRET_KEY,
+            algorithms=[JWT_ALGORITHM],
+            options={"verify_exp": True, "verify_nbf": True, "require": ["exp"]}
+        )
+        user_id = payload.get("sub") or payload.get("id") or payload.get("userId")
+        if not user_id:
+            raise InvalidTokenError("JWT missing user subject ('sub') claim.")
+        payload["derived_user_id"] = str(user_id)
+        return payload
+    except (InvalidTokenError, ExpiredSignatureError) as local_err:
+        # If expired signature, fail immediately without re-checking
+        if isinstance(local_err, ExpiredSignatureError):
+            raise local_err
 
-    # Retrieve signing key based on 'kid' in header
-    signing_key = client.get_signing_key_from_jwt(token)
+        # 2. Try remote JWKS if configured
+        if JWKS_URL:
+            try:
+                from jwt import PyJWKClient
+                global _jwks_client
+                if _jwks_client is None:
+                    _jwks_client = PyJWKClient(JWKS_URL, cache_jwk_set=True, lifespan=3600)
+                signing_key = _jwks_client.get_signing_key_from_jwt(token)
+                payload = jwt.decode(
+                    token,
+                    signing_key.key,
+                    algorithms=["EdDSA", "Ed25519", "RS256", "ES256"],
+                    options={"verify_exp": True}
+                )
+                user_id = payload.get("sub") or payload.get("id")
+                payload["derived_user_id"] = str(user_id)
+                return payload
+            except Exception as jwks_err:
+                logger.debug(f"JWKS fallback decode failed: {jwks_err}")
 
-    # Allowed algorithms (Neon Auth uses EdDSA / Ed25519)
-    allowed_algs = ["EdDSA", "Ed25519", "RS256", "ES256"]
-
-    # Decode and verify token
-    expected_aud = os.getenv("AUTH_AUDIENCE")
-    expected_iss = os.getenv("AUTH_ISSUER")
-
-    # If not explicitly overridden, extract canonical auth origin from AUTH_API_URL / JWKS_URL
-    if not expected_aud and (AUTH_API_URL or JWKS_URL):
-        url_for_origin = AUTH_API_URL or JWKS_URL
-        from urllib.parse import urlparse
-        p = urlparse(url_for_origin)
-        expected_aud = f"{p.scheme}://{p.netloc}"
-
-    decode_kwargs = {
-        "algorithms": allowed_algs,
-        "options": {
-            "verify_signature": True,
-            "verify_exp": True,
-            "verify_nbf": True,
-            "require": ["exp"]
-        }
-    }
-
-    if expected_aud:
-        decode_kwargs["audience"] = expected_aud
-    else:
-        decode_kwargs["options"]["verify_aud"] = False
-
-    if expected_iss:
-        decode_kwargs["issuer"] = expected_iss
-    else:
-        decode_kwargs["options"]["verify_iss"] = False
-
-    payload = jwt.decode(
-        token,
-        signing_key.key,
-        **decode_kwargs
-    )
-
-    # Extract user ID (sub or id or userId)
-    user_id = payload.get("sub") or payload.get("id") or payload.get("userId")
-    if not user_id:
-        raise InvalidTokenError("JWT missing user identity subject ('sub') claim.")
-
-    payload["derived_user_id"] = str(user_id)
-    return payload
+        raise local_err
 
 
 def require_auth(f):
     """
     Decorator for Flask routes requiring cryptographic JWT validation.
-    Extracts Bearer token from 'Authorization' header, validates against Neon JWKS,
+    Extracts Bearer token from 'Authorization' header, validates signature,
     and sets flask.g.user with the verified identity.
     """
     @wraps(f)
@@ -141,13 +157,11 @@ def require_auth(f):
                 "error": "Session token has expired. Please sign in again."
             }), 401
         except (InvalidTokenError, ValueError) as e:
-            logger.warning(f"Rejected invalid JWT token: {e}")
             return jsonify({
                 "success": False,
                 "error": f"Invalid session token: {str(e)}"
             }), 401
         except Exception as e:
-            logger.error(f"Unexpected error validating JWT: {e}")
             return jsonify({
                 "success": False,
                 "error": "Authentication validation failed."
@@ -160,8 +174,7 @@ def require_auth(f):
 def optional_auth(f):
     """
     Optional authentication decorator:
-    If a valid Bearer token is provided, populates g.user with authenticated claims.
-    If no token is provided, sets g.user = None and proceeds.
+    Populates flask.g.user if a valid Bearer token is provided; otherwise sets g.user = None.
     """
     @wraps(f)
     def decorated_function(*args, **kwargs):
@@ -178,8 +191,7 @@ def optional_auth(f):
                         "name": payload.get("name"),
                         "claims": payload
                     }
-                except Exception as e:
-                    logger.debug(f"Optional auth token ignored: {e}")
+                except Exception:
                     g.user = None
         return f(*args, **kwargs)
     return decorated_function

@@ -1,26 +1,26 @@
 import React, { useState, useRef, useEffect } from 'react';
 import Navbar from './components/Navbar';
+import HomePage from './components/HomePage';
+import AboutPage from './components/AboutPage';
 import AboutModal from './components/AboutModal';
 import TeamModal from './components/TeamModal';
 import DiseaseGuideModal from './components/DiseaseGuideModal';
 import Footer from './components/Footer';
 import FloraCopilot from './components/FloraCopilot';
-import TractorAnimation from './components/TractorAnimation';
 import HeroAnimation, { HeroParticles } from './components/HeroAnimation';
 import WeatherAlert from './components/WeatherAlert';
 import SprayCalculator from './components/SprayCalculator';
 import ScanHistoryModal from './components/ScanHistoryModal';
 import AuthModal from './components/AuthModal';
+import DashboardModal from './components/DashboardModal';
 import { useAuth } from './context/AuthContext';
 import { saveUserScan } from './utils/neonScanApi';
 import NearbyShopsCard from './components/NearbyShopsCard';
-import SeoContentSection from './components/SeoContentSection';
 import DiseaseDetailModal from './components/DiseaseDetailModal';
-import CustomCursor from './components/CustomCursor';
 import { getDiseaseBySlug } from './data/diseasesData';
 import { generatePdfReport } from './utils/generatePdfReport';
 import { addScanToHistory } from './utils/scanStorage';
-import { Camera, Upload, Layers, Play, CheckCircle2, AlertTriangle, ShieldCheck, Printer, Copy, RotateCcw, Sparkles, FileDown, Calculator, Clock, ThumbsUp, ThumbsDown, Eye, RefreshCw } from 'lucide-react';
+import { Camera, Upload, Layers, Play, CheckCircle2, AlertTriangle, ShieldCheck, Printer, Copy, RotateCcw, Sparkles, FileDown, Calculator, Clock, ThumbsUp, ThumbsDown, Eye, RefreshCw, ArrowLeft, BookOpen } from 'lucide-react';
 import { useLanguage } from './context/LanguageContext';
 import { verifyDiagnosisWithGemini, diagnoseWithGeminiVision } from './utils/geminiChat';
 import { API_BASE_URL, PREDICTION_TIMEOUT_MS } from './config/api';
@@ -293,6 +293,7 @@ export default function App() {
   const [cameraError, setCameraError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [diagnosisData, setDiagnosisData] = useState(null);
+  const [analysisError, setAnalysisError] = useState(null);
   const [activePresetKey, setActivePresetKey] = useState(null);
   const [toastMessage, setToastMessage] = useState('');
   const [selectedCrop, setSelectedCrop] = useState('All'); // 'All' | 'Tomato' | 'Potato' | 'Apple' | 'Rose' | 'Fruit Tree'
@@ -301,6 +302,10 @@ export default function App() {
   const [isVerifyingWithGemini, setIsVerifyingWithGemini] = useState(false);
   const [geminiVerification, setGeminiVerification] = useState(null);
 
+  // View routing state: 'home' | 'studio' | 'about'
+  // Always defaults to 'home' on initial load or browser refresh
+  const [currentView, setCurrentView] = useState('home');
+
   // Modals state
   const [isAboutOpen, setIsAboutOpen] = useState(false);
   const [isTeamOpen, setIsTeamOpen] = useState(false);
@@ -308,21 +313,73 @@ export default function App() {
   const [isSprayCalcOpen, setIsSprayCalcOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [isDashboardOpen, setIsDashboardOpen] = useState(false);
   const { user, isAuthenticated } = useAuth();
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
   const [selectedDiseaseGuide, setSelectedDiseaseGuide] = useState(null);
 
+  // Navigation handlers
+  const handleOpenStudio = () => {
+    setCurrentView('studio');
+    if (window.history.pushState) {
+      window.history.pushState(null, '', '#studio');
+    } else {
+      window.location.hash = '#studio';
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenAbout = () => {
+    setCurrentView('about');
+    if (window.history.pushState) {
+      window.history.pushState(null, '', '#about');
+    } else {
+      window.location.hash = '#about';
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBackToHome = () => {
+    setCurrentView('home');
+    if (window.location.hash === '#about' || window.location.hash === '#studio') {
+      try {
+        window.history.pushState(null, '', window.location.pathname + window.location.search);
+      } catch (e) {
+        window.location.hash = '#home';
+      }
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   // Deep-linking / Hash Routing listener for SEO & internal links
   useEffect(() => {
+    // Reset scroll restoration and URL hash on page load/refresh to always show the home hero section
+    if ('scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
+    }
+    if (window.location.hash) {
+      try {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } catch (e) {
+        window.location.hash = '';
+      }
+    }
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+
     const handleHashCheck = () => {
       const hash = window.location.hash;
-      if (hash && hash.startsWith('#disease-')) {
+      if (hash === '#about') {
+        setCurrentView('about');
+      } else if (hash === '#studio') {
+        setCurrentView('studio');
+      } else if (hash.startsWith('#disease-')) {
         const slug = hash.replace('#disease-', '');
         const found = getDiseaseBySlug(slug);
         if (found) setSelectedDiseaseGuide(found);
+      } else if (hash === '#home' || hash === '' || hash === '#') {
+        setCurrentView('home');
       }
     };
-    handleHashCheck();
     window.addEventListener('hashchange', handleHashCheck);
     return () => window.removeEventListener('hashchange', handleHashCheck);
   }, []);
@@ -539,6 +596,10 @@ export default function App() {
     canvas.toBlob((blob) => {
       setSelectedFile(blob);
       setPreviewUrl(URL.createObjectURL(blob));
+      setDiagnosisData(null);
+      setAnalysisError(null);
+      setGeminiVerification(null);
+      setFieldFeedback(null);
       stopCamera();
       setActiveTab('upload');
       showToast(t('snapshotSuccess'));
@@ -548,6 +609,7 @@ export default function App() {
   // Handle Drag & Drop / Upload File with network-optimized compression
   const handleFile = async (file) => {
     setActivePresetKey(null);
+    setAnalysisError(null);
     if (!file.type.startsWith('image/')) {
       alert(t('invalidImageAlert'));
       return;
@@ -556,6 +618,8 @@ export default function App() {
     setSelectedFile(optimized);
     setPreviewUrl(URL.createObjectURL(optimized));
     setDiagnosisData(null);
+    setGeminiVerification(null);
+    setFieldFeedback(null);
   };
 
   // Load Authentic Photographic Sample Preset
@@ -695,6 +759,7 @@ export default function App() {
 
     setIsLoading(true);
     setDiagnosisData(null);
+    setAnalysisError(null);
     setGeminiVerification(null);
     setFieldFeedback(null);
     setActiveImageMode('original');
@@ -707,14 +772,9 @@ export default function App() {
       }, 100);
     }
 
-    // Step 1: Compress 4K/high-res uploads to max 800px JPEG to avoid payload bloat
-    const compressedFile = await compressImageForAnalysis(selectedFile, 800, 0.82);
-    console.timeEnd('FloraScan: Client Image Compression');
-
-    // Step 2: Query Flask MobileNetV3 + 512px OpenCV Backend FIRST
-    // Supports all botanical hosts (Rose, Apple, Citrus, Tomato, Potato, Pepper) in ~200ms
+    // Prepare multipart form data with image file
     const formData = new FormData();
-    formData.append('file', compressedFile, 'leaf.jpg');
+    formData.append('file', selectedFile, 'leaf.jpg');
     if (selectedCrop && selectedCrop !== 'All') {
       formData.append('crop', selectedCrop);
     }
@@ -737,30 +797,18 @@ export default function App() {
         const tTotal = (performance.now() - tStart).toFixed(1);
         console.timeEnd('FloraScan: End-to-End Analysis Pipeline');
 
-        // Detailed Execution Profiling Report
-        console.log('⚡ FloraScan Execution Profiling Report:');
-        console.table({
-          'Client Image Compression': 'Optimized (<150KB JPEG)',
-          'Server Decode & Resize (512px)': `${data.timing_profiling_ms?.image_decode_and_resize_ms || 0} ms`,
-          'Foliar Quality Screening': `${data.timing_profiling_ms?.quality_screening_ms || 0} ms`,
-          'HSV Foliar Segmentation': `${data.timing_profiling_ms?.hsv_foliar_segmentation_ms || 0} ms`,
-          'Tensor Normalization (224px)': `${data.timing_profiling_ms?.tensor_normalization_ms || 0} ms`,
-          'MobileNetV3 Inference': `${data.timing_profiling_ms?.neural_inference_ms || 0} ms`,
-          'Two-Tier Host Routing': `${data.timing_profiling_ms?.hierarchical_routing_ms || 0} ms`,
-          'Chemical Prescription Retrieval': `${data.timing_profiling_ms?.chemical_prescription_retrieval_ms || 0} ms`,
-          'Server Total Pipeline': `${data.timing_profiling_ms?.total_pipeline_ms || 0} ms`,
-          'Client End-to-End Latency': `${tTotal} ms`
-        });
-
         if (data.status === 'insufficient_quality') {
           showToast(t('toastQualityInsufficient'));
         } else if (data.status === 'uncertain') {
           showToast(t('toastLowConfidence'));
+        } else if (data.status === 'unrecognized_species' || data.is_leaf === false) {
+          showToast('Non-leaf / Unrecognized plant detected');
         } else {
           showToast(t('toastDiagnosisComplete', { ms: tTotal }));
         }
+
         setDiagnosisData(data);
-        if (data.status !== 'insufficient_quality') {
+        if (data.status !== 'insufficient_quality' && data.status !== 'unrecognized_species' && data.is_leaf !== false) {
           persistScan(data);
         }
         setIsLoading(false);
@@ -769,24 +817,24 @@ export default function App() {
           if (el) el.scrollIntoView({ behavior: 'smooth' });
         }
         return;
+      } else {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || `Server responded with status ${res.status}`);
       }
     } catch (err) {
-      console.warn("Local Flask backend query failed or timed out, trying cached static remedy or vision cache:", err);
-    }
+      console.warn("FloraScan API request failed:", err);
 
-    // Step 3: Fast Fallback (For Cucumber or offline mode)
-    // For Cucumber or explicit non-CNN crops without backend:
-    if (selectedCrop === 'Cucumber') {
+      // Fast fallback to Gemini Vision if configured
       try {
-        console.time('FloraScan: Cached Gemini Vision Query');
-        const base64Data = await fileToBase64(compressedFile);
+        console.time('FloraScan: Gemini Vision Fallback Query');
+        const base64Data = await fileToBase64(selectedFile);
         const geminiResult = await diagnoseWithGeminiVision({
           imageBase64: base64Data,
           imageMimeType: 'image/jpeg',
           selectedCrop,
           language
         });
-        console.timeEnd('FloraScan: Cached Gemini Vision Query');
+        console.timeEnd('FloraScan: Gemini Vision Fallback Query');
 
         if (geminiResult) {
           const tTotal = (performance.now() - tStart).toFixed(1);
@@ -802,21 +850,23 @@ export default function App() {
           return;
         }
       } catch (geminiErr) {
-        console.warn("Direct Gemini Vision query failed, falling back to static database:", geminiErr);
+        console.warn("Direct Gemini Vision fallback also unavailable:", geminiErr);
       }
-    }
 
-    // Instant fallback to structured static database (zero artificial setTimeout latency)
-    const fallbackResult = (selectedCrop && SAMPLE_DATABASE[selectedCrop]) || SAMPLE_DATABASE.Early_Blight;
-    const tTotal = (performance.now() - tStart).toFixed(1);
-    console.timeEnd('FloraScan: End-to-End Analysis Pipeline');
-    setDiagnosisData(fallbackResult);
-    persistScan(fallbackResult);
-    setIsLoading(false);
-    showToast(t('toastProfileLoaded', { ms: tTotal }));
-    if (window.innerWidth < 1024) {
-      const el = document.getElementById('diagnosticResultsSection');
-      if (el) el.scrollIntoView({ behavior: 'smooth' });
+      // If backend fails and Gemini fallback is unavailable, show clear error state (DO NOT FAKE PREDICTIONS)
+      const tTotal = (performance.now() - tStart).toFixed(1);
+      console.timeEnd('FloraScan: End-to-End Analysis Pipeline');
+      setIsLoading(false);
+      setAnalysisError(
+        `Unable to reach the FloraScan AI Inference API at ${API_BASE_URL}. ` +
+        `Please ensure the Flask backend server is running ("python plant_disease_system/app.py"). ` +
+        `Details: ${err.message || 'Connection refused / server offline'}`
+      );
+      showToast('⚠️ Backend server offline');
+      if (window.innerWidth < 1024) {
+        const el = document.getElementById('diagnosticResultsSection');
+        if (el) el.scrollIntoView({ behavior: 'smooth' });
+      }
     }
   };
 
@@ -993,21 +1043,8 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col text-slate-900 dark:text-slate-100 selection:bg-emerald-500 selection:text-slate-950 transition-colors duration-300 pb-20 lg:pb-0 relative">
+    <div className="min-h-screen flex flex-col bg-[#f8fafc] dark:bg-slate-950 text-slate-900 dark:text-slate-100 selection:bg-emerald-500 selection:text-slate-950 transition-colors duration-300 relative">
       
-      {/* ── Fixed Full-Website Ambient Background Image (Misty Evergreen Forest) ── */}
-      <div 
-        className="fixed inset-0 -z-20 bg-cover bg-center bg-no-repeat pointer-events-none"
-        style={{ backgroundImage: `url('/images/site-bg.jpg')` }}
-      />
-      {/* ── Adaptive Ambient Overlay for Readability across Light & Dark themes ── */}
-      <div 
-        className="fixed inset-0 -z-10 bg-slate-50/80 dark:bg-slate-950/85 backdrop-blur-[1.5px] pointer-events-none transition-colors duration-300"
-      />
-      
-      {/* Smooth Cursor Animation with Elastic Trailing Ring */}
-      <CustomCursor />
-
       {/* Modern Agriculture & AI Scanner Entrance Animation */}
       <HeroAnimation />
 
@@ -1015,66 +1052,34 @@ export default function App() {
       <Navbar
         language={language}
         onLanguageChange={handleLanguageChange}
-        onOpenAbout={() => setIsAboutOpen(true)}
+        onOpenAbout={handleOpenAbout}
         onOpenTeam={() => setIsTeamOpen(true)}
         onOpenGuide={() => setIsGuideOpen(true)}
         onOpenHistory={() => setIsHistoryOpen(true)}
         onOpenAuth={() => setIsAuthOpen(true)}
+        onOpenDashboard={() => setIsDashboardOpen(true)}
+        currentView={currentView}
+        onGoHome={handleBackToHome}
+        onOpenStudio={handleOpenStudio}
       />
 
       {/* Main Content Area */}
-      <div className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-14 pb-8 sm:pb-12">
-        
-        {/* Header Section with Floating Botanical Particles */}
-        <header id="home" className="relative text-center mb-6 pt-4 sm:pt-8 scroll-mt-28">
-          <HeroParticles />
-
-          <h1 className="text-3xl sm:text-5xl font-extrabold text-slate-900 dark:text-white tracking-tight mb-2">
-            🌿 FloraScan <span className="bg-gradient-to-r from-emerald-600 to-teal-500 dark:from-emerald-400 dark:to-teal-300 bg-clip-text text-transparent">AI</span>
-            <span className="block text-base sm:text-xl font-bold text-slate-700 dark:text-emerald-400/90 mt-1.5 font-sans tracking-normal">
-              {appT.heroTitle || appT.heroTagline}
-            </span>
-          </h1>
-          <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-2xl mx-auto">
-            {appT.heroTitle && appT.heroTagline ? appT.heroTagline : appT.brandDesc}
-          </p>
-
-          {/* "Scan Now" Button taking user directly to Input Leaf Specimen */}
-          <div className="mt-5 flex items-center justify-center">
-            <button
-              type="button"
-              id="heroScanNowBtn"
-              onClick={() => {
-                const el = document.getElementById('inputSpecimenSection') || document.getElementById('diagnosticStudio');
-                if (el) {
-                  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  el.classList.add('ring-4', 'ring-emerald-500', 'ring-offset-2', 'dark:ring-offset-slate-900', 'shadow-2xl');
-                  setTimeout(() => {
-                    el.classList.remove('ring-4', 'ring-emerald-500', 'ring-offset-2', 'dark:ring-offset-slate-900', 'shadow-2xl');
-                  }, 2000);
-                }
-              }}
-              className="inline-flex items-center gap-2.5 px-8 py-3.5 rounded-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-sm sm:text-base shadow-xl shadow-emerald-600/30 hover:shadow-emerald-500/40 hover:-translate-y-0.5 active:translate-y-0 active:scale-95 transition-all cursor-pointer group"
-            >
-              <Camera className="w-5 h-5 group-hover:rotate-12 transition-transform" />
-              <span>{appT.scanNowBtn || 'Scan Now'}</span>
-              <span className="text-emerald-200 group-hover:translate-x-1.5 transition-transform font-bold text-lg leading-none">→</span>
-            </button>
-          </div>
-        </header>
-
-
-        {/* Tractor Field Animation */}
-        <TractorAnimation />
-
-        {/* Microclimate Weather & Disease Outbreak Risk Forecaster */}
-        <WeatherAlert />
-
-        {/* Main Grid: Input Specimen & Pathology Output */}
-        <main id="diagnosticStudio" className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      {currentView === 'about' ? (
+        <AboutPage
+          onBackToHome={handleBackToHome}
+          onOpenGuide={() => setIsGuideOpen(true)}
+          onOpenAssistant={() => {
+            const fab = document.querySelector('[aria-label="Open Krishi Sakha AI Assistant"]');
+            if (fab) fab.click();
+          }}
+        />
+      ) : currentView === 'studio' ? (
+        <div className="flex-1 max-w-[1260px] w-full mx-auto px-4 sm:px-6 md:px-8 lg:px-12 xl:px-14 pt-4 sm:pt-6 pb-16 sm:pb-20 lg:pb-24">
+          {/* Main Grid: Input Specimen & Pathology Output */}
+          <main id="diagnosticStudio" className="grid grid-cols-1 md:grid-cols-8 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
           
           {/* Left Column: Specimen Input Card */}
-          <section id="inputSpecimenSection" className="scroll-mt-6 lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm dark:shadow-xl space-y-6 transition-colors duration-300">
+          <section id="inputSpecimenSection" className="scroll-mt-6 md:col-span-8 lg:col-span-5 bg-white dark:bg-[#071f14] border border-emerald-900/10 dark:border-emerald-800/30 rounded-3xl p-6 sm:p-7 shadow-sm dark:shadow-xl space-y-6 transition-all duration-300">
             <div className="border-b border-slate-200 dark:border-slate-800 pb-3">
               <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <span>🍃</span> {appT.inputTitle}
@@ -1118,7 +1123,16 @@ export default function App() {
 
             {/* Upload Pane - Native File Upload with tea plantation background */}
             {activeTab === 'upload' && (
-              <div className="relative overflow-hidden flex flex-col items-center justify-center p-6 sm:p-8 border-2 border-dashed border-emerald-500/50 dark:border-emerald-500/40 hover:border-emerald-500 rounded-2xl text-center group transition-all shadow-sm">
+              <div 
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (e.dataTransfer.files?.[0]) {
+                    handleFile(e.dataTransfer.files[0]);
+                  }
+                }}
+                className="relative overflow-hidden flex flex-col items-center justify-center p-6 sm:p-8 border-2 border-dashed border-emerald-500/50 dark:border-emerald-500/40 hover:border-emerald-500 rounded-2xl text-center group transition-all shadow-sm"
+              >
                 {/* Plantation Background Layer with Ambient Backdrop Tint */}
                 <div 
                   className="absolute inset-0 bg-cover bg-center transition-transform duration-700 group-hover:scale-105"
@@ -1134,7 +1148,13 @@ export default function App() {
                     capture="environment"
                     className="hidden"
                     id="leafFileInput"
-                    onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])}
+                    onClick={(e) => { e.target.value = null; }}
+                    onChange={(e) => {
+                      if (e.target.files?.[0]) {
+                        handleFile(e.target.files[0]);
+                      }
+                      e.target.value = '';
+                    }}
                   />
                   <div className="w-14 h-14 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-3xl mb-3 shadow-lg shadow-emerald-950/40 backdrop-blur-md group-hover:scale-110 transition-transform">
                     🌿
@@ -1190,11 +1210,11 @@ export default function App() {
 
                 {cameraError && <p className="text-xs text-rose-500 dark:text-rose-400 font-medium">{cameraError}</p>}
 
-                {/* Primary Snapshot Capture Button - Thumb-Friendly Size */}
+                {/* Primary Snapshot Capture Button */}
                 <button
                   type="button"
                   onClick={captureSnapshot}
-                  className="w-full min-h-[48px] py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-emerald-600/30 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full min-h-[48px] py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 active:scale-95 transition-all cursor-pointer"
                 >
                   <Camera className="w-5 h-5" />
                   <span>{appT.snapBtn}</span>
@@ -1268,6 +1288,7 @@ export default function App() {
                         setSelectedFile(null);
                         setPreviewUrl('');
                         setDiagnosisData(null);
+                        setAnalysisError(null);
                         setActivePresetKey(null);
                         setGeminiVerification(null);
                         setFieldFeedback(null);
@@ -1287,7 +1308,7 @@ export default function App() {
                   <div className="relative z-10 flex items-center justify-center p-2">
                     {activeImageMode === 'overlay' && diagnosisData?.contour_overlay ? (
                       <img
-                        src={`data:image/jpeg;base64,${diagnosisData.contour_overlay}`}
+                        src={diagnosisData.contour_overlay.startsWith('data:') ? diagnosisData.contour_overlay : `data:image/jpeg;base64,${diagnosisData.contour_overlay}`}
                         alt={diagnosisData?.disease ? `OpenCV lesion segmentation overlay showing ${diagnosisData.disease} on ${diagnosisData.crop || 'crop'} leaf` : "OpenCV lesion segmentation overlay"}
                         className="w-full max-h-56 object-contain rounded-lg shadow-xl"
                       />
@@ -1356,15 +1377,16 @@ export default function App() {
               </div>
             </div>
 
-            {/* Primary Analyze Button - Thumb Accessible */}
+            {/* Primary Analyze Button */}
             <button
               type="button"
+              id="analyzeBtn"
               disabled={!selectedFile || isLoading}
               onClick={handleAnalyze}
-              className={`w-full min-h-[48px] py-3.5 rounded-xl font-extrabold text-sm sm:text-base shadow-lg flex items-center justify-center gap-2 transition-all active:scale-95 ${
+              className={`w-full min-h-[52px] py-3.5 px-6 rounded-2xl font-extrabold text-sm sm:text-base flex items-center justify-center gap-2.5 transition-all active:scale-95 ${
                 selectedFile && !isLoading
-                  ? 'bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 cursor-pointer shadow-emerald-500/30'
-                  : 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                  ? 'bg-emerald-700 hover:bg-emerald-600 text-white shadow-xl shadow-emerald-700/25 cursor-pointer hover:-translate-y-0.5'
+                  : 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-75'
               }`}
             >
               <Play className="w-4 h-4 fill-current flex-shrink-0" />
@@ -1372,11 +1394,13 @@ export default function App() {
             </button>
 
             {/* Grower Tip */}
-            <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-850/60 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 space-y-1">
-              <strong className="text-slate-800 dark:text-slate-300 block">{appT.growerTips}</strong>
-              <p>• {appT.tip1}</p>
-              <p>• {appT.tip2}</p>
-              <p>• {appT.tip3}</p>
+            <div className="alert alert-success/10 border border-success/30 rounded-xl p-3.5 text-xs text-slate-700 dark:text-slate-300 space-y-1">
+              <strong className="text-slate-900 dark:text-emerald-300 flex items-center gap-1.5 font-bold">
+                <span>🌱</span> {appT.growerTips}
+              </strong>
+              <p className="text-[11px] leading-relaxed">• {appT.tip1}</p>
+              <p className="text-[11px] leading-relaxed">• {appT.tip2}</p>
+              <p className="text-[11px] leading-relaxed">• {appT.tip3}</p>
             </div>
           </section>
 
@@ -1384,7 +1408,7 @@ export default function App() {
           <section
             id="diagnosticResultsSection"
             ref={resultsRef}
-            className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm dark:shadow-xl min-h-[500px] transition-colors duration-300 scroll-mt-20"
+            className="md:col-span-8 lg:col-span-7 bg-white dark:bg-[#071f14] border border-emerald-900/10 dark:border-emerald-800/30 rounded-3xl p-6 sm:p-7 shadow-sm dark:shadow-xl min-h-[520px] transition-all duration-300 scroll-mt-20"
           >
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3 mb-6 flex-wrap gap-2">
               <div>
@@ -1399,10 +1423,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setIsHistoryOpen(true)}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-xs"
                   title="View Foliar Scan History & Recovery Tracker"
                 >
-                  <Clock className="w-4 h-4 text-emerald-500" />
+                  <Clock className="w-3.5 h-3.5 text-emerald-500" />
                   <span>{t('historyOpenBtn') || 'Scan History'}</span>
                 </button>
 
@@ -1413,11 +1437,11 @@ export default function App() {
                       type="button"
                       onClick={handleRunGeminiVerification}
                       disabled={isVerifyingWithGemini}
-                      className="min-h-[44px] px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 dark:hover:bg-indigo-900/70 text-xs font-bold text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-xs"
-                      title="Run secondary botanical verification with Gemini 2.5 Flash Multimodal Vision"
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 dark:hover:bg-indigo-900/70 text-xs font-bold text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-xs disabled:opacity-50"
+                      title="Verify with vision only"
                     >
-                      <Sparkles className="w-4 h-4 text-indigo-500 flex-shrink-0" />
-                      <span>{isVerifyingWithGemini ? t('verifyingGemini') : t('verifyGeminiBtn')}</span>
+                      <Sparkles className="w-3.5 h-3.5 text-indigo-500 flex-shrink-0" />
+                      <span>{isVerifyingWithGemini ? t('verifyingGemini') : (t('verifyGeminiBtn') || 'Verify with vision only')}</span>
                     </button>
 
                     {/* Download Prescription PDF */}
@@ -1425,10 +1449,10 @@ export default function App() {
                       type="button"
                       onClick={handleDownloadPdf}
                       disabled={isGeneratingPdf}
-                      className="min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
                       title="Download PDF Diagnostic Prescription"
                     >
-                      <FileDown className="w-4 h-4 text-white" />
+                      <FileDown className="w-3.5 h-3.5 text-white" />
                       <span>{isGeneratingPdf ? t('pdfGenerating') : t('downloadPdfBtn')}</span>
                     </button>
 
@@ -1436,10 +1460,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setIsSprayCalcOpen(true)}
-                      className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-xs"
                       title="Open Spray Tank-Mix Dosage Calculator"
                     >
-                      <Calculator className="w-4 h-4 text-emerald-500" />
+                      <Calculator className="w-3.5 h-3.5 text-emerald-500" />
                       <span>{t('openSprayCalc')}</span>
                     </button>
 
@@ -1447,10 +1471,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => window.print()}
-                      className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                      className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-xs"
                       title="Print Treatment Plan"
                     >
-                      <Printer className="w-4 h-4 text-emerald-500" />
+                      <Printer className="w-3.5 h-3.5 text-emerald-500" />
                       <span className="hidden sm:inline">{appT.printBtn}</span>
                     </button>
 
@@ -1458,10 +1482,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleCopySummary}
-                      className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-xs"
                       title="Copy Treatment Summary"
                     >
-                      <Copy className="w-4 h-4 text-emerald-500" />
+                      <Copy className="w-3.5 h-3.5 text-emerald-500" />
                       <span className="hidden sm:inline">{appT.copyBtn}</span>
                     </button>
                   </>
@@ -1469,8 +1493,38 @@ export default function App() {
               </div>
             </div>
 
+            {/* Backend Error State */}
+            {analysisError && !isLoading && (
+              <div className="p-5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border-2 border-rose-300 dark:border-rose-700/60 text-rose-950 dark:text-rose-100 space-y-3 shadow-md animate-fade-in my-6">
+                <div className="flex items-center gap-2 font-extrabold text-sm sm:text-base">
+                  <span className="text-xl">⚠️</span>
+                  <span>Inference Backend Server Unreachable</span>
+                </div>
+                <p className="text-xs sm:text-sm leading-relaxed text-rose-800 dark:text-rose-200">
+                  {analysisError}
+                </p>
+                <div className="flex items-center gap-3 pt-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleAnalyze}
+                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-md active:scale-95 transition-all cursor-pointer flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Retry Analysis</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePresetSelect('Early_Blight')}
+                    className="px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    View Offline Sample Preset
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Empty State */}
-            {!diagnosisData && !isLoading && (
+            {!diagnosisData && !isLoading && !analysisError && (
               <div className="py-20 text-center space-y-3">
                 <span className="text-5xl block opacity-60">🔬</span>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">{appT.emptyTitle}</h3>
@@ -1598,6 +1652,40 @@ export default function App() {
                         )}
                       </div>
                     )}
+                  </div>
+                )}
+                
+                {/* Non-Leaf / Unrecognized Specimen Warning */}
+                {(diagnosisData.is_leaf === false || diagnosisData.status === 'unrecognized_species' || diagnosisData.status_code === 'unrecognized_species') && (
+                  <div className="p-4 sm:p-5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/40 border-2 border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-100 space-y-3 shadow-md">
+                    <div className="flex items-center gap-2 font-black text-sm sm:text-base">
+                      <span className="text-2xl">🚫</span>
+                      <span>No Recognizable Plant Leaf Detected</span>
+                    </div>
+                    <p className="text-xs sm:text-sm leading-relaxed font-medium">
+                      {diagnosisData.safety_message || "The uploaded image does not appear to contain a recognizable plant leaf. Please upload a clear photo of an agricultural plant leaf."}
+                    </p>
+                    <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-amber-200 dark:border-amber-800 text-xs text-slate-700 dark:text-slate-300">
+                      <strong className="block font-bold mb-1">📸 Photo Guidelines for Accurate Identification:</strong>
+                      <ul className="list-disc list-inside space-y-1 text-[11px]">
+                        <li>Center a single plant leaf in the frame so it fills at least 60% of the image.</li>
+                        <li>Ensure natural daylight and sharp focus on veins and surface spots.</li>
+                        <li>Avoid capturing non-plant objects, soil, tools, pets, or blurry backgrounds.</li>
+                      </ul>
+                    </div>
+                  </div>
+                )}
+
+                {/* Low-Confidence Assessment Warning */}
+                {(diagnosisData.status === 'uncertain' || (diagnosisData.confidence < 50 && diagnosisData.status !== 'Healthy' && diagnosisData.is_leaf !== false)) && (
+                  <div className="p-4 sm:p-5 rounded-2xl bg-rose-50/90 dark:bg-rose-950/40 border-2 border-rose-400 dark:border-rose-600 text-rose-950 dark:text-rose-100 space-y-2 shadow-md">
+                    <div className="flex items-center gap-2 font-black text-xs sm:text-sm">
+                      <span className="text-lg">⚠️</span>
+                      <span>Uncertain prediction – please upload a clearer leaf image</span>
+                    </div>
+                    <p className="text-xs leading-relaxed font-medium text-rose-800 dark:text-rose-200">
+                      {diagnosisData.safety_message || "The model confidence is below the reliable diagnostic threshold (50%). Chemical prescriptions have been withheld for safety to prevent inappropriate pesticide application."}
+                    </p>
                   </div>
                 )}
                 
@@ -1773,11 +1861,23 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Visual Symptoms Observed (Requirement 14) */}
+                {/* Disease Description */}
+                {diagnosisData.description && (
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <span>📖</span> Disease Description
+                    </h4>
+                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
+                      {diagnosisData.description}
+                    </p>
+                  </div>
+                )}
+
+                {/* Visual Symptoms Observed */}
                 {diagnosisData.symptoms && diagnosisData.symptoms.length > 0 && (
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                      <span>🔍</span> {t('visualSymptomsTitle')}
+                      <span>🔍</span> {t('visualSymptomsTitle') || 'Visible Symptoms'}
                     </h4>
                     <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-slate-300">
                       {diagnosisData.symptoms.map((symp, sIdx) => (
@@ -1787,6 +1887,41 @@ export default function App() {
                         </li>
                       ))}
                     </ul>
+                  </div>
+                )}
+
+                {/* Possible Causes & Etiology */}
+                {diagnosisData.causes && (
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <span>🔬</span> Possible Causes & Pathogen
+                    </h4>
+                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
+                      {diagnosisData.causes}
+                    </p>
+                  </div>
+                )}
+
+                {/* Prevention Methods & Cultural Practices */}
+                {(diagnosisData.prevention || diagnosisData.cultural_management) && (
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <span>🛡️</span> Prevention & Cultural Management
+                    </h4>
+                    {Array.isArray(diagnosisData.prevention) && diagnosisData.prevention.length > 0 ? (
+                      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-slate-300">
+                        {diagnosisData.prevention.map((prev, pIdx) => (
+                          <li key={pIdx} className="flex items-start gap-1.5">
+                            <span className="text-blue-500 font-bold">•</span>
+                            <span>{prev}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
+                        {diagnosisData.cultural_remedy || (Array.isArray(diagnosisData.cultural_management) ? diagnosisData.cultural_management.join('; ') : diagnosisData.cultural_management)}
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -1898,19 +2033,28 @@ export default function App() {
 
           </section>
         </main>
-
-        {/* Comprehensive SEO Content, Educational Knowledge Base & FAQ Section */}
-        <SeoContentSection
-          onSelectDisease={(disease) => setSelectedDiseaseGuide(disease)}
-          onLoadSample={(presetKey) => handleSelectPreset(presetKey)}
-        />
       </div>
+      ) : (
+        /* Home Landing Page - Complete Modern AgriTech SaaS Homepage */
+        <HomePage
+          onOpenStudio={handleOpenStudio}
+          onOpenGuide={() => setIsGuideOpen(true)}
+          onOpenAssistant={() => {
+            const fab = document.querySelector('[aria-label="Open Krishi Sakha AI Assistant"]');
+            if (fab) fab.click();
+          }}
+          onOpenDashboard={() => setIsDashboardOpen(true)}
+          onOpenAuth={() => setIsAuthOpen(true)}
+        />
+      )}
 
       {/* Footer */}
       <Footer
-        onOpenAbout={() => setIsAboutOpen(true)}
+        onOpenAbout={handleOpenAbout}
         onOpenTeam={() => setIsTeamOpen(true)}
         onOpenGuide={() => setIsGuideOpen(true)}
+        onGoHome={handleBackToHome}
+        onOpenStudio={handleOpenStudio}
       />
 
       {/* Modals */}
@@ -1937,6 +2081,12 @@ export default function App() {
       <AuthModal
         isOpen={isAuthOpen}
         onClose={() => setIsAuthOpen(false)}
+        onOpenDashboard={() => setIsDashboardOpen(true)}
+      />
+      <DashboardModal
+        isOpen={isDashboardOpen}
+        onClose={() => setIsDashboardOpen(false)}
+        onOpenScanHistory={() => setIsHistoryOpen(true)}
       />
 
       {/* Toast Notification */}
@@ -1990,9 +2140,9 @@ export default function App() {
           type="button"
           disabled={!selectedFile || isLoading}
           onClick={handleAnalyze}
-          className={`flex-[1.4] min-h-[48px] py-1.5 px-3 rounded-xl flex items-center justify-center gap-1.5 active:scale-95 transition-all text-xs font-extrabold shadow-md cursor-pointer ${
+          className={`flex-[1.4] min-h-[48px] py-1.5 px-3 rounded-full flex items-center justify-center gap-1.5 active:scale-95 transition-all text-xs font-extrabold cursor-pointer ${
             selectedFile && !isLoading
-              ? 'bg-gradient-to-r from-emerald-500 to-teal-400 text-slate-950 shadow-emerald-500/30 animate-pulse'
+              ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md'
               : 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 border border-slate-200 dark:border-slate-700 cursor-not-allowed opacity-60'
           }`}
           aria-label={t('mobileBarAnalyze')}

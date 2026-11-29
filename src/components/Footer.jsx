@@ -1,20 +1,28 @@
 import React from 'react';
-import { MessageCircle } from 'lucide-react';
+import { MessageCircle, ArrowUp } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 
-export default function Footer({ onOpenAbout, onOpenTeam, onOpenGuide }) {
+export default function Footer({ onOpenAbout, onOpenTeam, onOpenGuide, onGoHome, onOpenStudio }) {
   const { t } = useLanguage();
 
-  return (
-    <footer className="w-full bg-slate-100/90 dark:bg-slate-950/90 backdrop-blur-md text-slate-600 dark:text-slate-400 border-t border-slate-300 dark:border-slate-800 mt-auto transition-colors duration-300">
-      {/* Top Accent Gradient Bar */}
-      <div className="w-full h-1 bg-gradient-to-r from-emerald-500 via-teal-400 to-blue-500" />
+  const scrollToHome = () => {
+    if (typeof onGoHome === 'function') {
+      onGoHome();
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 lg:py-12">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-16 items-start">
+  return (
+    <footer className="w-full bg-[#fcfbf7] dark:bg-[#04160d] text-slate-600 dark:text-emerald-100/70 border-t border-emerald-900/10 dark:border-emerald-800/40 mt-auto transition-colors duration-300 font-sans">
+      {/* Top Accent Gradient Bar */}
+      <div className="w-full h-1 bg-gradient-to-r from-emerald-600 via-lime-400 to-teal-500" />
+
+      <div className="max-w-[1260px] w-full mx-auto px-4 sm:px-6 md:px-8 lg:px-12 xl:px-14 py-16 lg:py-20">
+        <div className="grid grid-cols-1 md:grid-cols-8 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
           
           {/* Column 1: Brand & Agriscience Disclaimer */}
-          <div className="space-y-4">
+          <div className="md:col-span-4 lg:col-span-5 space-y-4">
             <div className="flex items-center space-x-2">
               <span className="text-2xl drop-shadow-[0_2px_8px_rgba(16,185,129,0.4)]">🌿</span>
               <span className="text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
@@ -35,14 +43,24 @@ export default function Footer({ onOpenAbout, onOpenTeam, onOpenGuide }) {
           </div>
 
           {/* Column 2: Quick Links & SEO Sitemap */}
-          <div className="space-y-3">
+          <div className="md:col-span-4 lg:col-span-4 space-y-3">
             <h4 className="text-sm font-bold uppercase tracking-wider text-slate-900 dark:text-white border-b border-slate-200 dark:border-slate-800 pb-2">
               {t('footerResourcesTitle')}
             </h4>
             <div className="grid grid-cols-2 gap-2 text-xs">
-              <a href="#diagnosticStudio" className="hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors">
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof onOpenStudio === 'function') {
+                    onOpenStudio();
+                  } else {
+                    window.location.hash = '#studio';
+                  }
+                }}
+                className="text-left hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer"
+              >
                 {t('footerLinkStudio')}
-              </a>
+              </button>
               <a href="#diseaseDirectory" className="hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors">
                 {t('footerLinkDirectory')}
               </a>
@@ -68,7 +86,7 @@ export default function Footer({ onOpenAbout, onOpenTeam, onOpenGuide }) {
           </div>
 
           {/* Column 3: Connect & Community */}
-          <div id="contact" className="space-y-4 md:col-span-2 lg:col-span-1 scroll-mt-20">
+          <div id="contact" className="md:col-span-8 lg:col-span-3 space-y-4 scroll-mt-20">
             <h4 className="text-sm font-bold uppercase tracking-wider text-slate-900 dark:text-white border-b border-slate-200 dark:border-slate-800 pb-2">
               {t('footerConnect')}
             </h4>
@@ -128,6 +146,20 @@ export default function Footer({ onOpenAbout, onOpenTeam, onOpenGuide }) {
             </div>
           </div>
 
+        </div>
+
+        {/* Bottom Sub-Footer Bar with Back to Home Button */}
+        <div className="mt-12 pt-6 border-t border-slate-200 dark:border-slate-800/80 flex items-center justify-end">
+          {/* Clean White Circular "Back to Home" Button */}
+          <button
+            type="button"
+            onClick={scrollToHome}
+            className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-white text-slate-800 hover:text-slate-950 flex items-center justify-center shadow-[0_4px_16px_rgba(0,0,0,0.12)] hover:shadow-[0_6px_22px_rgba(0,0,0,0.2)] hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer border border-slate-200/80 dark:border-slate-700/80 group"
+            title="Back to Home"
+            aria-label="Back to Home"
+          >
+            <ArrowUp className="w-5 h-5 text-slate-700 group-hover:text-slate-950 transition-colors" strokeWidth={2.5} />
+          </button>
         </div>
       </div>
     </footer>

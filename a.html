@@ -1,11 +1,175 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Document</title>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Krishi Sakha Tooltip Test</title>
+  <style>
+    body {
+      background: #0f172a;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      margin: 0;
+      font-family: sans-serif;
+    }
+
+    /**********/
+    /* Config */
+    /**********/
+    .tooltip {
+      --color-background: 16, 185, 129; /* Emerald 500 */
+      --color-text: #fff;
+      --size-diameter: 4.5rem;
+      --size-shadow: 12px;
+    }
+
+    /*************/
+    /* Container */
+    /*************/
+    .tooltip {
+      --size: var(--size-diameter);
+
+      align-items: center;
+      border: none;
+      border-radius: var(--size);
+      cursor: pointer;
+      display: flex;
+      fill: var(--color-text);
+      height: var(--size);
+      justify-content: center;
+      position: relative;
+      width: var(--size);
+      background: transparent;
+      padding: 0;
+      outline: none;
+    }
+    .tooltip::before,
+    .tooltip::after {
+      border-radius: inherit;
+      height: var(--size);
+      position: absolute;
+      width: var(--size);
+    }
+    /* Container - Main Button */
+    .tooltip::before {
+      background: rgba(var(--color-background), 1);
+      box-shadow: 0 4px var(--size-shadow) rgba(0, 0, 0, 0.4);
+      content: "";
+      z-index: 1;
+      transition: all 0.3s ease;
+    }
+    /* Container - Darken / Highlight */
+    .tooltip::after {
+      background: rgba(0, 0, 0, 0.15);
+      z-index: 2;
+      content: "";
+      transition: all 0.3s ease;
+    }
+
+    /* Container - Interactions */
+    .tooltip:hover::after {
+      background: rgba(255, 255, 255, 0.15);
+    }
+    .tooltip:active::before {
+      border: 1px solid #000;
+      box-shadow: none;
+      transform: scale(0.95);
+    }
+    .tooltip:active::after {
+      background: rgba(0, 0, 0, 0.4);
+    }
+
+    /***********/
+    /* Content */
+    /***********/
+    .tooltip__content {
+      --size: calc(0.6 * var(--size-diameter));
+
+      border-radius: var(--size);
+      height: var(--size);
+      position: relative;
+      width: var(--size);
+      z-index: 3;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.3s ease;
+    }
+
+    .tooltip:hover .tooltip__content {
+      transform: rotate(12deg) scale(1.1);
+    }
+
+    /*********/
+    /* Label */
+    /*********/
+    .tooltip__label {
+      --size: calc(1 * var(--size-diameter));
+
+      background: radial-gradient(
+        circle at center,
+        transparent 45%,
+        rgb(var(--color-background)) 46%
+      );
+      border-radius: var(--size);
+      font-size: calc(0.2 * var(--size-diameter));
+      height: var(--size);
+      left: calc(50% - var(--size) / 2);
+      pointer-events: none;
+      position: absolute;
+      top: calc(50% - var(--size) / 2);
+      transition: all 0.3s linear;
+      width: var(--size);
+      overflow: visible;
+    }
+
+    /* Label - Path: hide stroke & fill so Chrome still renders text along textPath */
+    .tooltip__label #circlePath {
+      fill: none;
+      stroke: none;
+    }
+
+    /* Label - Text */
+    .tooltip__label text {
+      dominant-baseline: middle;
+      font-weight: 700;
+      text-anchor: middle;
+      font-size: 11px;
+      letter-spacing: 1px;
+      fill: var(--color-text);
+    }
+
+    /* Label - Interactions */
+    .tooltip:hover .tooltip__label {
+      --size: calc(var(--size-diameter) + 5.5rem);
+      box-shadow: 0 0 var(--size-shadow) rgba(0, 0, 0, 0.5);
+    }
+  </style>
 </head>
 <body>
-    
+  <button class="tooltip">
+    <svg
+      class="tooltip__label"
+      viewBox="0 0 100 100"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path id="circlePath" d="M 10 50 A 40 40 0 0 1 90 50" fill="none" stroke="none"></path>
+      <text>
+        <textPath href="#circlePath" startOffset="50%">Krishi Sakha</textPath>
+      </text>
+    </svg>
+    <div class="tooltip__content">
+      <svg viewBox="0 0 24 24" width="32" height="32" stroke="white" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 8V4H8"></path>
+        <rect width="16" height="12" x="4" y="8" rx="2"></rect>
+        <path d="M2 14h2"></path>
+        <path d="M20 14h2"></path>
+        <path d="M15 13v2"></path>
+        <path d="M9 13v2"></path>
+      </svg>
+    </div>
+  </button>
 </body>
 </html>

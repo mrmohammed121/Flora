@@ -1,6 +1,6 @@
 {
   "model_version": "FloraScan-MobileNetV3-v1.0",
-  "evaluation_date": "2026-10-18 15:40:27",
+  "evaluation_date": "2026-11-17 23:46:24",
   "test_samples": 102,
   "overall_accuracy": 0.8922,
   "macro_precision": 0.9056,
