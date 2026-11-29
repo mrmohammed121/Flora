@@ -201,7 +201,7 @@ export default function Navbar({
       ? [
           {
             key: 'dashboard',
-            label: 'Farmer Dashboard',
+            label: t('farmerDashboard', 'Farmer Dashboard'),
             icon: LayoutDashboard,
             onClick: () => handleNavClick('dashboard', onOpenDashboard),
             isAnchor: false
@@ -386,7 +386,7 @@ export default function Navbar({
               <div className="sm:hidden flex flex-col gap-1.5 px-3 py-2 bg-slate-100 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700/70 mb-2">
                 <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                   <span>🌐</span>
-                  <span>Select Language</span>
+                  <span>{t('selectLanguage', 'Select Language')}</span>
                 </span>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {[

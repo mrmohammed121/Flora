@@ -74,17 +74,17 @@ export default function HomePage({
           <div className="inline-flex items-center gap-3 sm:gap-5 px-4 sm:px-6 py-1.5 sm:py-2 rounded-full bg-black/40 backdrop-blur-md border border-white/15 text-xs sm:text-sm text-slate-100 font-semibold tracking-wide mb-6 sm:mb-7 shadow-lg select-none">
             <span className="flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-[#bef264] shadow-[0_0_8px_#bef264]" />
-              <span>Scan</span>
+              <span>{t('actionScan', 'Scan')}</span>
             </span>
             <span className="text-white/30">•</span>
             <span className="flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-[#bef264] shadow-[0_0_8px_#bef264]" />
-              <span>Detect</span>
+              <span>{t('actionDetect', 'Detect')}</span>
             </span>
             <span className="text-white/30">•</span>
             <span className="flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-[#bef264] shadow-[0_0_8px_#bef264]" />
-              <span>Analyze</span>
+              <span>{t('actionAnalyze', 'Analyze')}</span>
             </span>
           </div>
 
@@ -97,7 +97,7 @@ export default function HomePage({
               className="inline-flex items-center gap-2.5 px-6 sm:px-8 py-3 sm:py-3.5 rounded-full bg-[#bef264] hover:bg-[#a3e635] text-slate-950 font-bold text-sm sm:text-base shadow-xl shadow-lime-500/25 hover:shadow-lime-500/40 hover:-translate-y-0.5 active:translate-y-0 active:scale-95 transition-all cursor-pointer group"
             >
               <Camera className="w-4 h-4 sm:w-5 sm:h-5 text-slate-950" />
-              <span>Get Started</span>
+              <span>{t('getStartedBtn', 'Get Started')}</span>
               <span className="font-bold text-base sm:text-lg group-hover:translate-x-1 transition-transform">→</span>
             </button>
 
@@ -111,7 +111,7 @@ export default function HomePage({
               className="inline-flex items-center gap-2 px-6 sm:px-8 py-3 sm:py-3.5 rounded-full bg-black/60 hover:bg-black/80 text-white font-semibold text-sm sm:text-base border border-white/20 backdrop-blur-md hover:-translate-y-0.5 active:translate-y-0 active:scale-95 transition-all cursor-pointer shadow-md"
             >
               <BookOpen className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-emerald-400" />
-              <span>Learn More</span>
+              <span>{t('learnMoreBtn', 'Learn More')}</span>
             </button>
           </div>
         </div>
@@ -121,11 +121,11 @@ export default function HomePage({
       <section id="featuresSection" className="w-full max-w-[1320px] mx-auto px-4 sm:px-6 md:px-8 py-12 lg:py-16 scroll-mt-20">
         <div className="max-w-4xl mx-auto text-center space-y-4 mb-10 sm:mb-12">
           <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white font-heading">
-            Precision AI Plant Disease Detection &amp; Crop Health Diagnostics
+            {t('seoMainTitle', 'Precision AI Plant Disease Detection & Crop Health Diagnostics')}
           </h2>
           
           <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed">
-            FloraScan AI is an open agricultural intelligence platform that bridges the gap between digital computer vision and actionable foliar pathology. By analyzing photographs of plant leaves captured directly in the field, FloraScan AI identifies foliar infections in real time, measures necrotic lesion surface area, and provides verified agronomic treatment plans with strict safety gating.
+            {t('seoMainDesc', 'FloraScan AI is an open agricultural intelligence platform that bridges the gap between digital computer vision and actionable foliar pathology. By analyzing photographs of plant leaves captured directly in the field, FloraScan AI identifies foliar infections in real time, measures necrotic lesion surface area, and provides verified agronomic treatment plans with strict safety gating.')}
           </p>
         </div>
 
@@ -136,10 +136,10 @@ export default function HomePage({
               <Camera className="w-6 h-6" />
             </div>
             <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2 font-heading">
-              Instant In-Field Diagnosis
+              {t('seoCard1Title', 'Instant In-Field Diagnosis')}
             </h3>
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Upload existing gallery photos or activate the live field camera. Instant edge-optimized inference returns pathogen predictions and confidence scores in under 200ms.
+              {t('seoCard1Desc', 'Upload existing gallery photos or activate the live field camera. Instant edge-optimized inference returns pathogen predictions and confidence scores in under 200ms.')}
             </p>
           </div>
 
@@ -148,10 +148,10 @@ export default function HomePage({
               <Layers className="w-6 h-6" />
             </div>
             <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2 font-heading">
-              OpenCV Lesion Quantification
+              {t('seoCard2Title', 'OpenCV Lesion Quantification')}
             </h3>
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Advanced HSV color-space thresholding segments chlorotic and necrotic tissue from healthy green lamina, calculating exact lesion surface area percentage to quantify severity.
+              {t('seoCard2Desc', 'Advanced HSV color-space thresholding segments chlorotic and necrotic tissue from healthy green lamina, calculating exact lesion surface area percentage to quantify severity.')}
             </p>
           </div>
 
@@ -160,10 +160,10 @@ export default function HomePage({
               <ShieldCheck className="w-6 h-6" />
             </div>
             <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2 font-heading">
-              FRAC-Aligned Prescriptions
+              {t('seoCard3Title', 'FRAC-Aligned Prescriptions')}
             </h3>
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Prevents chemical fungicide resistance with mode-of-action rotation, multi-site tank mixes, and mandatory Pre-Harvest Intervals (PHI).
+              {t('seoCard3Desc', 'Prevents chemical fungicide resistance with mode-of-action rotation, multi-site tank mixes, and mandatory Pre-Harvest Intervals (PHI).')}
             </p>
           </div>
         </div>
@@ -174,10 +174,10 @@ export default function HomePage({
         <div className="p-6 sm:p-10 lg:p-12 rounded-[32px] bg-white dark:bg-[#071f14] border border-slate-200/80 dark:border-emerald-800/30 shadow-sm">
           <div className="max-w-3xl mb-8 sm:mb-10">
             <h2 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight font-heading">
-              4-Step Agricultural Diagnostics Pipeline
+              {t('seoPipelineTitle', '4-Step Agricultural Diagnostics Pipeline')}
             </h2>
             <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 mt-2">
-              Know the Disease. Save the plant.
+              {t('heroSubtitle', 'Know the Disease. Save the plant.')}
             </p>
           </div>
 
@@ -188,10 +188,10 @@ export default function HomePage({
                 1
               </div>
               <h3 className="font-bold text-slate-900 dark:text-white text-base font-heading">
-                1. Specimen Ingestion &amp; Optical Quality Check
+                {t('seoStep1Title', '1. Specimen Ingestion & Optical Quality Check')}
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                Specimens are validated for sharpness, lighting exposure, and resolution before computational inspection begins.
+                {t('seoStep1Desc', 'Specimens are validated for sharpness, lighting exposure, and resolution before computational inspection begins.')}
               </p>
             </div>
 
@@ -201,10 +201,10 @@ export default function HomePage({
                 2
               </div>
               <h3 className="font-bold text-slate-900 dark:text-white text-base font-heading">
-                2. Taxonomic Crop Species Validation
+                {t('seoStep2Title', '2. Taxonomic Crop Species Validation')}
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                The system verifies botanical family to prevent dangerous cross-species misdiagnoses.
+                {t('seoStep2Desc', 'The system verifies botanical family to prevent dangerous cross-species misdiagnoses.')}
               </p>
             </div>
 
@@ -214,10 +214,10 @@ export default function HomePage({
                 3
               </div>
               <h3 className="font-bold text-slate-900 dark:text-white text-base font-heading">
-                3. Dual-Engine Lesion Segmentation &amp; Pathogen Classification
+                {t('seoStep3Title', '3. Dual-Engine Lesion Segmentation & Pathogen Classification')}
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                MobileNetV2 classifies the pathogen while OpenCV isolates infected areas to calculate surface percentage.
+                {t('seoStep3Desc', 'MobileNetV2 classifies the pathogen while OpenCV isolates infected areas to calculate surface percentage.')}
               </p>
             </div>
 
@@ -227,10 +227,10 @@ export default function HomePage({
                 4
               </div>
               <h3 className="font-bold text-slate-900 dark:text-white text-base font-heading">
-                4. Agronomic Prescription &amp; Human-in-the-Loop Safeguards
+                {t('seoStep4Title', '4. Agronomic Prescription & Human-in-the-Loop Safeguards')}
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                Outputs verified tank-mix dosages, organic cultural alternatives, and safety guidelines with farmer confirmation.
+                {t('seoStep4Desc', 'Outputs verified tank-mix dosages, organic cultural alternatives, and safety guidelines with farmer confirmation.')}
               </p>
             </div>
           </div>
@@ -242,15 +242,17 @@ export default function HomePage({
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
           <div>
             <h2 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight font-heading">
-              Comprehensive Plant Disease &amp; Pathogen Directory
+              {t('seoDirectoryTitle', 'Comprehensive Plant Disease & Pathogen Directory')}
             </h2>
             <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 mt-1 max-w-2xl leading-relaxed">
-              Browse calibrated foliar pathologies supported by FloraScan AI. Click any card to review complete etiology, diagnostic visual symptoms, and agronomic management protocols.
+              {t('seoDirectoryDesc', 'Browse calibrated foliar pathologies supported by FloraScan AI. Click any card to review complete etiology, diagnostic visual symptoms, and agronomic management protocols.')}
             </p>
           </div>
           <div className="flex items-center gap-2 self-start sm:self-auto text-xs font-medium text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/80 px-3.5 py-1.5 rounded-full border border-slate-200 dark:border-slate-700/60 whitespace-nowrap shadow-sm">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">{diseases.length} Pathologies</span>
+            <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
+              {t('pathologiesCount', { count: diseases.length }, `${diseases.length} Pathologies`)}
+            </span>
           </div>
         </div>
 
@@ -316,7 +318,7 @@ export default function HomePage({
                       onClick={onOpenGuide}
                       className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-slate-700 dark:text-slate-200 hover:text-emerald-600 dark:hover:text-emerald-400 text-xs font-bold transition-all text-center cursor-pointer border border-slate-200 dark:border-slate-700"
                     >
-                      View Full Guide
+                      {t('viewFullGuideBtn', 'View Full Guide')}
                     </button>
                     <button
                       type="button"
@@ -324,7 +326,7 @@ export default function HomePage({
                       className="py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all flex items-center gap-1 cursor-pointer shadow-sm active:scale-95 whitespace-nowrap"
                     >
                       <FlaskConical className="w-3.5 h-3.5" />
-                      <span>Test Sample in Studio →</span>
+                      <span>{t('testInStudioBtn', 'Test Sample in Studio →')}</span>
                     </button>
                   </div>
                 </div>
@@ -338,10 +340,10 @@ export default function HomePage({
       <section id="faqSection" className="w-full max-w-[1320px] mx-auto px-4 sm:px-6 md:px-8 py-10 sm:py-16 scroll-mt-24">
         <div className="text-center max-w-3xl mx-auto mb-8 sm:mb-10">
           <h2 className="text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight font-heading">
-            Frequently Asked Questions (Agronomic &amp; Technical)
+            {t('seoFaqTitle', 'Frequently Asked Questions (Agronomic & Technical)')}
           </h2>
           <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 mt-2.5 max-w-2xl mx-auto leading-relaxed">
-            Expert guidance regarding model accuracy, supported crops, fungicide safety, and image diagnosis protocols.
+            {t('seoFaqDesc', 'Expert guidance regarding model accuracy, supported crops, fungicide safety, and image diagnosis protocols.')}
           </p>
         </div>
 

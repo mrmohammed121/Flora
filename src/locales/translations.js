@@ -306,7 +306,14 @@ export const translations = {
     "seoFaqDesc": "Expert guidance regarding model accuracy, supported crops, fungicide safety, and image diagnosis protocols.",
     "seoCtaTitle": "Ready to Protect Your Harvest with AI Vision?",
     "seoCtaDesc": "Upload a leaf specimen now for instant in-field diagnosis, lesion percentage quantification, and FRAC-aligned treatment prescription.",
-    "seoCtaBtn": "Scan Your Leaf Specimen Now"
+    "seoCtaBtn": "Scan Your Leaf Specimen Now",
+    "actionScan": "Scan",
+    "actionDetect": "Detect",
+    "actionAnalyze": "Analyze",
+    "getStartedBtn": "Get Started",
+    "learnMoreBtn": "Learn More",
+    "farmerDashboard": "Farmer Dashboard",
+    "pathologiesCount": "{count} Pathologies"
   },
   "kn": {
     "navStudio": "ರೋಗನಿರ್ಣಯ ಸ್ಟುಡಿಯೋ",
@@ -615,7 +622,14 @@ export const translations = {
     "seoFaqDesc": "ಮಾದರಿ ನಿಖರತೆ, ಬೆಂಬಲಿತ ಬೆಳೆಗಳು, ಶಿಲೀಂಧ್ರನಾಶಕ ಸುರಕ್ಷತೆ ಮತ್ತು ರೋಗ ಪತ್ತೆ ಕುರಿತು ತಜ್ಞರ ಮಾರ್ಗದರ್ಶನ.",
     "seoCtaTitle": "ಕೃತಕ ಬುದ್ಧಿಮತ್ತೆಯೊಂದಿಗೆ ನಿಮ್ಮ ಬೆಳೆಯನ್ನು ರಕ್ಷಿಸಲು ಸಿದ್ಧರಿದ್ದೀರಾ?",
     "seoCtaDesc": "ತತ್ಕ್ಷಣದ ರೋಗ ಪತ್ತೆ, ಹಾನಿಯ ಶೇಕಡಾವಾರು ಅಳತೆ ಮತ್ತು ಪರಿಣಾಮಕಾರಿ ಕೃಷಿ ಚಿಕಿತ್ಸಾ ಯೋಜನೆಗಾಗಿ ಈಗಲೇ ಎಲೆಯ ಫೋಟೋ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ.",
-    "seoCtaBtn": "ಈಗಲೇ ನಿಮ್ಮ ಎಲೆಯ ಮಾದರಿಯನ್ನು ಸ್ಕ್ಯಾನ್ ಮಾಡಿ"
+    "seoCtaBtn": "ಈಗಲೇ ನಿಮ್ಮ ಎಲೆಯ ಮಾದರಿಯನ್ನು ಸ್ಕ್ಯಾನ್ ಮಾಡಿ",
+    "actionScan": "ಸ್ಕ್ಯಾನ್",
+    "actionDetect": "ಪತ್ತೆ",
+    "actionAnalyze": "ವಿಶ್ಲೇಷಣೆ",
+    "getStartedBtn": "ಪ್ರಾರಂಭಿಸಿ",
+    "learnMoreBtn": "ಇನ್ನಷ್ಟು ತಿಳಿಯಿರಿ",
+    "farmerDashboard": "ರೈತರ ಡ್ಯಾಶ್‌ಬೋರ್ಡ್",
+    "pathologiesCount": "{count} ರೋಗಗಳು"
   },
   "hi": {
     "navStudio": "निदान स्टूडियो",
@@ -924,7 +938,14 @@ export const translations = {
     "seoFaqDesc": "मॉडल सटीकता, समर्थित फसलों, कवकनाशी सुरक्षा और छवि निदान प्रोटोकॉल पर विशेषज्ञ मार्गदर्शन।",
     "seoCtaTitle": "क्या आप एआई विज़न के साथ अपनी फसल की रक्षा के लिए तैयार हैं?",
     "seoCtaDesc": "तत्काल इन-फील्ड निदान, घाव प्रतिशत गणना और प्रभावी उपचार नुस्खे के लिए अभी पत्ती का नमूना अपलोड करें।",
-    "seoCtaBtn": "अभी अपने पत्ते के नमूने को स्कैन करें"
+    "seoCtaBtn": "अभी अपने पत्ते के नमूने को स्कैन करें",
+    "actionScan": "स्कैन",
+    "actionDetect": "पहचान",
+    "actionAnalyze": "विश्लेषण",
+    "getStartedBtn": "शुरू करें",
+    "learnMoreBtn": "और जानें",
+    "farmerDashboard": "किसान डैशबोर्ड",
+    "pathologiesCount": "{count} रोग"
   }
 };
 

@@ -1144,9 +1144,8 @@ export default function App() {
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*"
-                    capture="environment"
-                    className="hidden"
+                    accept="image/*,image/jpeg,image/png,image/webp,image/jpg"
+                    className="sr-only"
                     id="leafFileInput"
                     onClick={(e) => { e.target.value = null; }}
                     onChange={(e) => {
@@ -1162,14 +1161,13 @@ export default function App() {
                   <span className="text-base font-bold text-white drop-shadow-md">{appT.dropTitle}</span>
                   <span className="text-xs text-emerald-200/90 mt-1 drop-shadow-sm">{appT.dropSubtitle}</span>
 
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="mt-4 min-h-[44px] px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm shadow-lg shadow-emerald-600/40 active:scale-95 transition-all inline-flex items-center gap-2 cursor-pointer border border-emerald-400/30"
+                  <label
+                    htmlFor="leafFileInput"
+                    className="mt-4 min-h-[44px] px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm shadow-lg shadow-emerald-600/40 active:scale-95 transition-all inline-flex items-center gap-2 cursor-pointer border border-emerald-400/30 select-none"
                   >
                     <Upload className="w-4 h-4" />
                     <span>{appT.browseBtn}</span>
-                  </button>
+                  </label>
                 </div>
               </div>
             )}
