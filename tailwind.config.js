@@ -1,3 +1,5 @@
+import daisyui from 'daisyui'
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: [
@@ -8,6 +10,31 @@ export default {
   theme: {
     extend: {
       colors: {
+        agri: {
+          primary: '#064e3b',    // Deep Forest Green
+          secondary: '#047857',  // Rich Emerald
+          accent: '#10b981',     // Fresh Leaf Green
+          lime: '#bef264',       // Subtle Lime Accent
+          limeHover: '#a3e635',
+          cream: '#fcfbf7',      // Warm Off-White
+          surface: '#ffffff',
+          darkBg: '#04160d',     // Nocturnal Deep Forest
+          darkCard: '#092316',
+          darkBorder: '#144129',
+        },
+        forest: {
+          50: '#f0fdf4',
+          100: '#dcfce7',
+          200: '#bbf7d0',
+          300: '#86efac',
+          400: '#4ade80',
+          500: '#22c55e',
+          600: '#16a34a',
+          700: '#15803d',
+          800: '#166534',
+          900: '#14532d',
+          950: '#052e16',
+        },
         bio: {
           50: '#ecfdf5',
           100: '#d1fae5',
@@ -35,8 +62,10 @@ export default {
         }
       },
       fontFamily: {
-        sans: ["'Plus Jakarta Sans'", '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
-        heading: ["'Outfit'", 'sans-serif'],
+        sans: ["'Inter'", "'Plus Jakarta Sans'", '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+        heading: ["'Manrope'", "'Outfit'", 'sans-serif'],
+        manrope: ["'Manrope'", 'sans-serif'],
+        inter: ["'Inter'", 'sans-serif'],
         mono: ["'JetBrains Mono'", 'monospace']
       },
       boxShadow: {
@@ -56,5 +85,10 @@ export default {
       }
     },
   },
-  plugins: [],
+  plugins: [daisyui],
+  daisyui: {
+    themes: ["emerald", "forest", "dark", "cupcake"],
+    darkTheme: "forest",
+  }
 }
+

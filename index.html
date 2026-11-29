@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en" class="dark" data-theme="forest">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
@@ -35,10 +35,10 @@
     <meta name="twitter:description" content="Instant visual plant disease diagnosis & precision foliar pathology. Upload or photograph any leaf specimen to compute lesion severity and receive verified treatments." />
     <meta name="twitter:image" content="https://florascan.ai/og-image.png" />
 
-    <!-- Google Fonts -->
+    <!-- Google Fonts: Manrope, Inter, Plus Jakarta Sans, Outfit, JetBrains Mono -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <!-- Schema.org Structured Data (JSON-LD) -->
     <script type="application/ld+json">
@@ -158,8 +158,22 @@
             document.documentElement.classList.add('dark');
           }
         } catch (e) {}
+
+        // Always reset to top hero section and home page on refresh
+        try {
+          if ('scrollRestoration' in history) {
+            history.scrollRestoration = 'manual';
+          }
+          if (window.location.hash) {
+            history.replaceState(null, '', window.location.pathname + window.location.search);
+          }
+          window.scrollTo(0, 0);
+        } catch (e) {}
       })();
     </script>
+
+    <!-- Google Identity Services (GIS) for Google OAuth 2.0 Account Selection -->
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
   </head>
   <body class="bg-[#f8fafc] text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen antialiased selection:bg-emerald-500 selection:text-slate-950 font-sans transition-colors duration-300">
     <!-- Non-JavaScript Crawler Fallback Content for Search Indexing -->

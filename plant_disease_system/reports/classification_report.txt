@@ -1,5 +1,5 @@
 ===========================================================================
-  FLORASCAN AI — MODEL EVALUATION REPORT (2026-10-18 15:40:27)
+  FLORASCAN AI — MODEL EVALUATION REPORT (2026-11-17 23:46:24)
   Model: FloraScan-MobileNetV3-v1.0 | Test Samples: 102
 ===========================================================================
 Class Name                        Precision     Recall   F1-Score  Support

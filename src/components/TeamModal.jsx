@@ -17,7 +17,7 @@ export default function TeamModal({ isOpen, onClose }) {
     }
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = 'auto';
+      document.body.style.overflow = '';
     };
   }, [isOpen, onClose]);
 

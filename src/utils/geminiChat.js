@@ -86,6 +86,96 @@ Format your response using ONLY the following layout:
 ### 5. Application Caution
 - [Brief 1-2 sentence safety precaution, resistance management (FRAC rotation), or spray timing advice]`;
 
+export function isGreetingMessage(text) {
+  if (!text) return false;
+  const t = text.trim().toLowerCase();
+  const tClean = t.replace(/^[^\w\s\u0C80-\u0CFF\u0900-\u097F]+|[^\w\s\u0C80-\u0CFF\u0900-\u097F]+$/g, '').trim();
+
+  const agriKeywords = [
+    'crop', 'crops', 'leaf', 'leaves', 'tomato', 'potato', 'apple', 'rose', 'mango',
+    'chilli', 'pepper', 'cotton', 'rice', 'wheat', 'sugarcane', 'paddy', 'citrus', 'lemon',
+    'coconut', 'arecanut', 'banana', 'onion', 'garlic', 'ginger', 'turmeric',
+    'disease', 'pest', 'spray', 'fertilizer', 'fertilizers', 'fungicide', 'pesticide',
+    'yellow', 'black', 'spot', 'blight', 'rot', 'wilt', 'curl', 'fungus', 'insect',
+    'water', 'irrigation', 'soil', 'seed', 'dosage', 'yield', 'harvest',
+    'ಬೆಳೆ', 'ಎಲೆ', 'ರೋಗ', 'ಕೀಟ', 'ಔಷಧಿ', 'ಗೊಬ್ಬರ', 'ನೀರು', 'ಟೊಮೆಟೊ', 'ಮಾವು',
+    'फसल', 'पत्ती', 'रोग', 'कीट', 'दवा', 'खाद', 'पानी', 'टमाटर', 'आम'
+  ];
+  const words = tClean.split(/\s+/);
+  if (words.some((w) => agriKeywords.includes(w))) {
+    return false;
+  }
+
+  const exactGreetings = [
+    'hello', 'hi', 'hey', 'heyy', 'hii', 'hlo', 'hola', 'howdy',
+    'hello sir', 'hi sir', 'hey sir', 'hello there', 'hello krishi sakha',
+    'hi krishi sakha', 'hey krishi sakha', 'namaste krishi sakha',
+    'good morning', 'good afternoon', 'good evening', 'good day',
+    'namaste', 'namaskar', 'namaskara', 'namaskara sir', 'namaste sir',
+    'pranam', 'ram ram', 'vanakkam', 'adaab', 'kisan bhai', 'raita mitra',
+    'how are you', 'who are you', 'what can you do', 'help', 'help me',
+    'ನಮಸ್ಕಾರ', 'ನಮಸ್ಕಾರ ಸರ್', 'ಹಲೋ', 'ಶುಭೋದಯ', 'ಪ್ರಣಾಮ', 'ನಮಸ್ತೆ', 'ಹೇಗಿದ್ದೀರಾ',
+    'नमस्ते', 'नमस्ते सर', 'नमस्कार', 'नमस्कार सर', 'हेलो', 'हाय', 'सुप्रभात', 'प्रणाम', 'कैसे हैं'
+  ];
+  if (exactGreetings.includes(tClean)) {
+    return true;
+  }
+
+  if (words.length <= 4) {
+    const first = words[0];
+    if (['hello', 'hi', 'hey', 'hlo', 'namaste', 'namaskar', 'namaskara', 'ನಮಸ್ಕಾರ', 'ಹಲೋ', 'नमस्ते', 'नमस्कार', 'हेलो'].includes(first)) {
+      return true;
+    }
+    if (words.length >= 2 && [
+      'good morning', 'good afternoon', 'good evening', 'hello sir', 'hi sir', 'namaste sir', 'namaskara sir'
+    ].includes(`${words[0]} ${words[1]}`)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function getGreetingResponse(lang = 'en') {
+  if (lang === 'kn') {
+    return (
+      "ನಮಸ್ಕಾರ ಸರ್! ನಾನು ನಿಮ್ಮ **ಕೃಷಿ ಸಖ (Krishi Sakha)**, ನಿಮ್ಮ ನೈಜ-ಸಮಯದ ಡಿಜಿಟಲ್ ಕೃಷಿ ಸಲಹೆಗಾರ.\n\n" +
+      "ಇಂದು ನಿಮ್ಮ ಬೆಳೆ ಅಥವಾ ಕೃಷಿ ಕುರಿತು ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?\n\n" +
+      "ನೀವು ನನ್ನನ್ನು ಕೇಳಬಹುದು:\n" +
+      "- 🌿 **ಬೆಳೆ ರೋಗಗಳು ಮತ್ತು ಲಕ್ಷಣಗಳು** (ಎಲೆ ಹಳದಿ, ಕಪ್ಪು ಚುಕ್ಕೆ, ಮುದುಡುವ ರೋಗ, ಸುಡು ರೋಗ)\n" +
+      "- 🧪 **ಔಷಧಿ ಪ್ರಮಾಣ ಮತ್ತು ಸಿಂಪಡಣೆ ವೇಳಾಪಟ್ಟಿ** (ಸಾವಯವ ಜೈವಿಕ ನಿಯಂತ್ರಣ ಹಾಗೂ ರಾಸಾಯನಿಕ ಮದ್ದು)\n" +
+      "- 💧 **ನೀರಾವರಿ, ರಸಗೊಬ್ಬರ ಮತ್ತು ಮಣ್ಣಿನ ಪೋಷಕಾಂಶ ನಿರ್ವಹಣೆ**\n" +
+      "- 🌳 **ತೋಟಗಾರಿಕೆ ಬೆಳೆಗಳ ಮಾಹಿತಿ** (ಮಾವು, ಅಡಿಕೆ, ತೆಂಗು, ಇತ್ಯಾದಿ)\n" +
+      "- 📷 **ತಕ್ಷಣದ ಎಲೆ ತಪಾಸಣೆ:** ರೋಗ ಪತ್ತೆಗಾಗಿ ಎಲೆಯ ಫೋಟೋ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ!\n\n" +
+      "ನಿಮ್ಮ ಬೆಳೆಯ ಹೆಸರು ಅಥವಾ ಸಮಸ್ಯೆಯನ್ನು ತಿಳಿಸಿ, ಸೂಕ್ತ ಪರಿಹಾರವನ್ನು ಕಂಡುಕೊಳ್ಳೋಣ!"
+    );
+  }
+  if (lang === 'hi') {
+    return (
+      "नमस्ते सर! मैं आपका **कृषि सखा (Krishi Sakha)** हूँ, आपका डिजिटल कृषि विशेषज्ञ व खेती साथी।\n\n" +
+      "आज मैं आपकी फसल या खेती के लिए क्या सहायता कर सकता हूँ?\n\n" +
+      "आप मुझसे पूछ सकते हैं:\n" +
+      "- 🌿 **फसल रोग और लक्षण** (पत्तियों का पीलापन, काले धब्बे, मुरझाना, पत्ती मरोड़)\n" +
+      "- 🧪 **दवा की सही मात्रा व छिड़काव** (जैविक व रासायनिक उपाय, सुरक्षा अंतराल)\n" +
+      "- 💧 **सिंचाई, खाद, पोषण और मिट्टी की सेहत**\n" +
+      "- 🌳 **बागवानी व फलदार फसलों का प्रबंधन** (आम, अनार, नींबू, अमरूद आदि)\n" +
+      "- 📷 **पत्ती की तत्काल जांच:** बीमारी की जांच के लिए पत्ती की साफ फोटो भेजें!\n\n" +
+      "बताइए सर, आज आपकी किस फसल में क्या समस्या आ रही है या आप क्या जानकारी चाहते हैं?"
+    );
+  }
+  return (
+    "Hello sir! I am **Krishi Sakha (ಕೃಷಿ ಸಖ)**, your dedicated AI farming companion.\n\n" +
+    "How can I help you and your crops today?\n\n" +
+    "You can ask me about:\n" +
+    "- 🌿 **Crop diseases & symptoms** (leaf yellowing, dark spots, leaf curl, wilting)\n" +
+    "- 🧪 **Medicine & spray dosages** (organic bio-controls & chemical remedies with safety intervals)\n" +
+    "- 💧 **Irrigation, fertilizers & soil nutrition**\n" +
+    "- 🌳 **Tree & orchard cultivation guides** (Mango, Coconut, Arecanut, Citrus, etc.)\n" +
+    "- 📷 **Instant Leaf Diagnosis:** Upload or take a leaf photo, and I'll analyze it right away!\n\n" +
+    "Please tell me: which crop are you growing and what can I assist you with today?"
+  );
+}
+
 // Comprehensive Local Fallback Knowledge Base with 6-point agronomic structure
 const FALLBACK_KNOWLEDGE_BASE = [
   {
@@ -497,6 +587,10 @@ If the user asks questions referring to "this leaf", "my scan", "current diagnos
 
 
   // Fallback to local agronomist knowledge base
+  if (isGreetingMessage(userMessage)) {
+    return getGreetingResponse(language);
+  }
+
   const queryLower = userMessage.toLowerCase();
   for (const entry of FALLBACK_KNOWLEDGE_BASE) {
     if (entry.keywords.some((kw) => queryLower.includes(kw))) {

@@ -15,11 +15,13 @@ import {
   RotateCcw,
   Image as ImageIcon,
   ChevronDown,
-  Info
+  Info,
+  Bookmark
 } from "lucide-react";
 import { sendCopilotMessage } from "../utils/geminiChat";
 import "../styles/flora-copilot.css";
 import { useLanguage } from "../context/LanguageContext";
+import { useAuth } from "../context/AuthContext";
 
 const STORAGE_KEY = "florascan_copilot_chat";
 
@@ -62,6 +64,8 @@ const DEFAULT_WELCOME_MESSAGE = getWelcomeMessage("en");
 export default function FloraCopilot({ diagnosisData = null, currentLanguage = null }) {
   const { language: contextLanguage, t } = useLanguage();
   const language = currentLanguage || contextLanguage || "en";
+  const { isAuthenticated, saveAdvice } = useAuth();
+  const [savedAdviceIds, setSavedAdviceIds] = useState(new Set());
   const [isOpen, setIsOpen] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [messages, setMessages] = useState(() => {
@@ -398,6 +402,23 @@ export default function FloraCopilot({ diagnosisData = null, currentLanguage = n
     setTimeout(() => setCopiedId(null), 2000);
   };
 
+  // Save advice to Farmer Dashboard
+  const handleSaveAdvice = async (id, content) => {
+    if (!isAuthenticated) {
+      alert("Please sign in to save farming advice to your dashboard.");
+      return;
+    }
+    try {
+      const cleanContent = content.replace(/[#*`_]/g, "").trim();
+      const firstLine = cleanContent.split("\n")[0] || "Farming Advisory";
+      const title = firstLine.slice(0, 50).trim() || "Krishi Sakha Guidance";
+      await saveAdvice({ title, category: "Agronomy", content });
+      setSavedAdviceIds((prev) => new Set(prev).add(id));
+    } catch (err) {
+      alert(`Could not save advice: ${err.message}`);
+    }
+  };
+
   // Clear chat
   const handleClearChat = () => {
     if (window.confirm("Clear all copilot conversation history?")) {
@@ -560,27 +581,38 @@ export default function FloraCopilot({ diagnosisData = null, currentLanguage = n
           1. Collapsed Floating Action Button (FAB)
           ========================================================================= */}
       {!isOpen && (
-        <div className="fixed bottom-20 right-4 sm:bottom-6 sm:right-6 z-40 sm:z-50 flex items-center group">
-          {/* Hover Tooltip Label */}
-          <div className="hidden sm:flex items-center gap-1.5 mr-3 px-3 py-1.5 rounded-full bg-slate-900/95 text-white border border-emerald-500/30 text-xs font-semibold shadow-lg backdrop-blur-md opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none">
-            <Sparkles className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
-            <span>Need farming help? Ask Krishi Sakha (ಕೃಷಿ ಸಖ)</span>
-          </div>
-
+        <div className="fixed bottom-20 right-5 sm:bottom-7 sm:right-7 z-40 sm:z-50 flex items-center justify-center">
           <button
             type="button"
             onClick={() => setIsOpen(true)}
-            className="relative min-w-[54px] min-h-[54px] p-3.5 sm:p-4 rounded-full bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-500 text-white shadow-2xl shadow-emerald-500/40 hover:shadow-emerald-500/60 hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer border border-emerald-400/50 flex items-center justify-center focus:outline-none focus:ring-4 focus:ring-emerald-500/40 touch-manipulation"
+            className="krishi-fab-tooltip"
             aria-label="Open Krishi Sakha AI Assistant"
             title="Ask Krishi Sakha (ಕೃಷಿ ಸಖ)"
           >
-            {/* Active Radar Ping */}
-            <span className="absolute -top-1 -right-1 flex h-3.5 w-3.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-emerald-400 border-2 border-slate-950"></span>
+            <svg
+              className="krishi-fab-tooltip__label"
+              viewBox="0 0 100 100"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+            >
+              <path id="circlePath" d="M 10 50 A 40 40 0 0 1 90 50" fill="none" stroke="none" />
+              <text>
+                <textPath href="#circlePath" startOffset="50%">
+                  {language === 'kn' ? 'ಕೃಷಿ ಸಖ' : language === 'hi' ? 'कृषि सखा' : 'Krishi Sakha'}
+                </textPath>
+              </text>
+            </svg>
+
+            {/* Notification Radar Ping */}
+            <span className="absolute -top-1 -right-1 flex h-3.5 w-3.5 z-10 pointer-events-none" aria-hidden="true">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-300 opacity-75" />
+              <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-emerald-400 border-2 border-slate-900" />
             </span>
 
-            <Bot className="w-6 h-6 transform group-hover:rotate-12 transition-transform duration-200" />
+            {/* Content Icon */}
+            <div className="krishi-fab-tooltip__content">
+              <Bot className="w-7 h-7 sm:w-8 sm:h-8" />
+            </div>
           </button>
         </div>
       )}
@@ -610,29 +642,29 @@ export default function FloraCopilot({ diagnosisData = null, currentLanguage = n
             <div className="w-12 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto my-2 sm:hidden flex-shrink-0" />
 
             {/* Top Decorative Border Accent */}
-            <div className="h-1 w-full bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-600" />
+            <div className="h-1 w-full bg-gradient-to-r from-emerald-500 via-lime-400 to-emerald-600" />
 
             {/* Panel Header */}
-            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/90">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-emerald-800/40 bg-emerald-900 dark:bg-[#04160d] text-white">
               <div className="flex items-center gap-2.5">
                 <div className="relative">
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 flex items-center justify-center text-white shadow-md shadow-emerald-500/20 font-extrabold text-sm">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-700 dark:bg-emerald-800 flex items-center justify-center text-white shadow-md shadow-emerald-950/40 font-extrabold text-sm border border-emerald-500/30">
                     🌿
                   </div>
-                  <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-slate-900" />
+                  <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-lime-400 border-2 border-emerald-950" />
                 </div>
                 <div>
                   <div className="flex items-center gap-1.5">
-                    <h3 className="font-extrabold text-slate-900 dark:text-white text-sm sm:text-base tracking-tight">
+                    <h3 className="font-extrabold text-white text-sm sm:text-base tracking-tight font-heading">
                       {language === 'en' ? 'Krishi Sakha (ಕೃಷಿ ಸಖ)' : t('assistantName')}
                     </h3>
-                    <span className="text-[10px] font-bold px-1.5 py-0.2 rounded uppercase tracking-wider bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-500/30">
+                    <span className="text-[10px] font-bold px-1.5 py-0.2 rounded uppercase tracking-wider bg-lime-400/20 text-lime-300 border border-lime-400/30">
                       AGRI-AI
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <p className="text-[11px] text-emerald-200/80">
                     {diagnosisData?.disease ? (
-                      <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                      <span className="text-lime-300 font-medium">
                         🎯 Context: {diagnosisData.disease}
                       </span>
                     ) : (
@@ -647,7 +679,7 @@ export default function FloraCopilot({ diagnosisData = null, currentLanguage = n
                 <button
                   type="button"
                   onClick={handleClearChat}
-                  className="min-w-[40px] min-h-[40px] p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-all active:scale-95 flex items-center justify-center cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] p-2 rounded-xl text-emerald-200 hover:text-white hover:bg-emerald-800/60 dark:hover:bg-emerald-900/60 transition-all active:scale-95 flex items-center justify-center cursor-pointer"
                   title="Clear Conversation History"
                   aria-label="Clear Conversation History"
                 >
@@ -657,7 +689,7 @@ export default function FloraCopilot({ diagnosisData = null, currentLanguage = n
                 <button
                   type="button"
                   onClick={() => setIsExpanded((e) => !e)}
-                  className="hidden sm:inline-flex min-w-[40px] min-h-[40px] p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-all active:scale-95 items-center justify-center cursor-pointer"
+                  className="hidden sm:inline-flex min-w-[40px] min-h-[40px] p-2 rounded-xl text-emerald-200 hover:text-white hover:bg-emerald-800/60 dark:hover:bg-emerald-900/60 transition-all active:scale-95 items-center justify-center cursor-pointer"
                   title={isExpanded ? "Restore Size" : "Expand Fullscreen"}
                   aria-label={isExpanded ? "Restore Size" : "Expand Fullscreen"}
                 >
@@ -667,19 +699,19 @@ export default function FloraCopilot({ diagnosisData = null, currentLanguage = n
                 <button
                   type="button"
                   onClick={() => setIsOpen(false)}
-                  className="min-w-[44px] min-h-[44px] p-2 rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-all active:scale-95 flex items-center justify-center cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] p-2 rounded-xl text-emerald-200 hover:text-white hover:bg-emerald-800/60 dark:hover:bg-emerald-900/60 transition-all active:scale-95 flex items-center justify-center cursor-pointer"
                   title="Close Krishi Sakha"
                   aria-label="Close Krishi Sakha"
                 >
-                  <ChevronDown className="w-6 h-6 sm:hidden text-emerald-500" />
+                  <ChevronDown className="w-6 h-6 sm:hidden text-lime-400" />
                   <X className="hidden sm:block w-4 h-4" />
                 </button>
               </div>
             </div>
 
             {/* Contextual Suggested Prompts (Rufus Pill Chips) */}
-            <div className="px-3.5 py-2 border-b border-slate-200/80 dark:border-slate-800/80 bg-slate-100/60 dark:bg-slate-850/50 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex-shrink-0">
+            <div className="px-3.5 py-2 border-b border-emerald-900/10 dark:border-emerald-800/30 bg-[#fcfbf7] dark:bg-[#071f14] flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+              <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider flex-shrink-0">
                 {language === 'kn' ? 'ಸಲಹೆಗಳು:' : language === 'hi' ? 'सुझाव:' : 'Suggestions:'}
               </span>
             {getPromptChips().map((chip, idx) => (
@@ -688,7 +720,7 @@ export default function FloraCopilot({ diagnosisData = null, currentLanguage = n
                 type="button"
                 disabled={isThinking}
                 onClick={() => handleSend(chip.prompt)}
-                className="text-[11px] font-medium px-2.5 py-1 rounded-full whitespace-nowrap bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-emerald-500/60 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-slate-750 transition-all cursor-pointer shadow-2xs"
+                className="text-[11px] font-medium px-3 py-1 rounded-full whitespace-nowrap bg-white dark:bg-[#0a271a] text-slate-700 dark:text-emerald-200 border border-emerald-900/10 dark:border-emerald-800/40 hover:border-emerald-500 hover:text-emerald-800 dark:hover:text-emerald-300 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/60 transition-all cursor-pointer shadow-2xs"
               >
                 {chip.label}
               </button>
@@ -747,24 +779,38 @@ export default function FloraCopilot({ diagnosisData = null, currentLanguage = n
                     <div className="flex items-center justify-between gap-3 mt-1.5 pt-1 text-[10px] opacity-70">
                       <span>{msg.timestamp}</span>
                       {!isUser && (
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(msg.id, msg.content)}
-                          className="hover:opacity-100 p-0.5 rounded transition-opacity cursor-pointer inline-flex items-center gap-1"
-                          title="Copy Answer"
-                        >
-                          {copiedId === msg.id ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-400" />
-                              <span className="text-emerald-400">Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3 h-3" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
+                        <div className="flex items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => handleSaveAdvice(msg.id, msg.content)}
+                            className="hover:opacity-100 p-0.5 rounded transition-opacity cursor-pointer inline-flex items-center gap-1"
+                            title="Save Advice to Farmer Dashboard"
+                          >
+                            <Bookmark className={`w-3 h-3 ${savedAdviceIds.has(msg.id) ? "text-amber-400 fill-amber-400" : ""}`} />
+                            <span className={savedAdviceIds.has(msg.id) ? "text-amber-400 font-bold" : ""}>
+                              {savedAdviceIds.has(msg.id) ? "Saved" : "Save Advice"}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(msg.id, msg.content)}
+                            className="hover:opacity-100 p-0.5 rounded transition-opacity cursor-pointer inline-flex items-center gap-1"
+                            title="Copy Answer"
+                          >
+                            {copiedId === msg.id ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span className="text-emerald-400">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>

@@ -4,24 +4,24 @@
    ========================================================================== */
 
 .copilot-panel-shadow {
-  box-shadow: 0 20px 50px -10px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(16, 185, 129, 0.25);
+  box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(16, 185, 129, 0.2);
 }
 
 .copilot-bubble-user {
-  background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+  background: #047857;
   color: #ffffff;
   border-bottom-right-radius: 4px;
 }
 
 .copilot-bubble-bot {
-  background: rgba(30, 41, 59, 0.85);
-  border: 1px solid rgba(51, 65, 85, 0.7);
+  background: #071f14;
+  border: 1px solid rgba(16, 185, 129, 0.2);
   border-bottom-left-radius: 4px;
 }
 
 html:not(.dark) .copilot-bubble-bot {
-  background: #f1f5f9;
-  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
   color: #0f172a;
 }
 
@@ -69,4 +69,164 @@ html:not(.dark) .copilot-bubble-bot {
   opacity: 1;
   transform: scale(1) translateY(0);
   transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* ==========================================================================
+   Krishi Sakha Animated Curved Tooltip Button (Interactive Halo Ring)
+   ========================================================================== */
+
+/******************************************************************************
+ * Krishi Sakha Tooltip (Interactive Circular Halo Ring)
+ ******************************************************************************/
+
+/**********/
+/* Config */
+/**********/
+
+.krishi-fab-tooltip {
+  --color-background: 16, 185, 129;
+  --color-text: #fff;
+  --size-diameter: 4.25rem;
+  --size-shadow: 10px;
+}
+
+@media (max-width: 640px) {
+  .krishi-fab-tooltip {
+    --size-diameter: 3.5rem;
+  }
+}
+
+/*************/
+/* Container */
+/*************/
+
+/* Container - Base */
+.krishi-fab-tooltip {
+  --size: var(--size-diameter);
+
+  align-items: center;
+  border: none;
+  border-radius: var(--size);
+  cursor: pointer;
+  display: flex;
+  fill: var(--color-text);
+  height: var(--size);
+  justify-content: center;
+  position: relative;
+  width: var(--size);
+  background: transparent;
+  padding: 0;
+  outline: none;
+  user-select: none;
+  touch-action: manipulation;
+}
+.krishi-fab-tooltip::before,
+.krishi-fab-tooltip::after {
+  border-radius: inherit;
+  height: var(--size);
+  position: absolute;
+  width: var(--size);
+}
+/* Container - Darken */
+.krishi-fab-tooltip::before {
+  background: rgba(var(--color-background), 1);
+  box-shadow: 0 4px var(--size-shadow) rgba(0, 0, 0, 0.35);
+  content: "";
+  z-index: 1;
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+/* Container - Darken */
+.krishi-fab-tooltip::after {
+  background: rgba(0, 0, 0, 0.15);
+  z-index: 2;
+  content: "";
+  transition: background 0.25s ease;
+}
+
+/* Container - Interactions */
+.krishi-fab-tooltip:hover::after {
+  background: rgba(255, 255, 255, 0.15);
+}
+.krishi-fab-tooltip:active::before {
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  box-shadow: none;
+  transform: scale(0.95);
+}
+.krishi-fab-tooltip:active::after {
+  background: rgba(0, 0, 0, 0.4);
+}
+
+/***********/
+/* Content */
+/***********/
+
+/* Content - Base */
+.krishi-fab-tooltip__content {
+  --size: calc(0.6 * var(--size-diameter));
+
+  border-radius: var(--size);
+  height: var(--size);
+  position: relative;
+  width: var(--size);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text);
+  transition: transform 0.3s ease;
+}
+
+.krishi-fab-tooltip:hover .krishi-fab-tooltip__content {
+  transform: rotate(12deg) scale(1.1);
+}
+
+/*********/
+/* Label */
+/*********/
+
+/* Label - Base */
+.krishi-fab-tooltip__label {
+  --size: calc(1 * var(--size-diameter));
+
+  background: radial-gradient(
+    circle at center,
+    transparent 45%,
+    rgb(var(--color-background)) 46%
+  );
+  border-radius: var(--size);
+  font-size: calc(0.2 * var(--size-diameter));
+  height: var(--size);
+  left: calc(50% - var(--size) / 2);
+  pointer-events: none;
+  position: absolute;
+  top: calc(50% - var(--size) / 2);
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  width: var(--size);
+  overflow: visible;
+  z-index: 0;
+  opacity: 0;
+}
+/* Label - Path */
+.krishi-fab-tooltip__label #circlePath {
+  fill: none;
+  stroke: none;
+}
+/* Label - Text */
+.krishi-fab-tooltip__label text {
+  dominant-baseline: middle;
+  font-weight: 700;
+  text-anchor: middle;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  fill: var(--color-text);
+  font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+/* Label - Interactions */
+.krishi-fab-tooltip:hover .krishi-fab-tooltip__label,
+.krishi-fab-tooltip:focus-visible .krishi-fab-tooltip__label {
+  --size: calc(var(--size-diameter) + 5.5rem);
+  opacity: 1;
+  box-shadow: 0 0 var(--size-shadow) rgba(0, 0, 0, 0.4);
 }

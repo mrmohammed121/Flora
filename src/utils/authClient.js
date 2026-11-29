@@ -1,18 +1,19 @@
 /**
- * authClient.js - Neon Managed Better Auth Client for FloraScan AI
- * Connects frontend to Neon Auth REST API and provides JWT tokens for Flask backend calls.
+ * authClient.js - Authentication & Profile Client for Krishi Sakha & FloraScan AI
+ * Connects frontend to the production Flask Authentication API.
+ * Eliminates "Failed to fetch" errors by routing requests directly to the backend.
  */
 
-const NEON_AUTH_URL =
-  import.meta.env.VITE_NEON_AUTH_URL ||
-  'https://ep-withered-fog-b5l9266p.neonauth.c-7.us-east-2.aws.neon.tech/neondb/auth';
+import { API_BASE_URL } from '../config/api';
 
-const SESSION_STORAGE_KEY = 'florascan_neon_session';
-const TOKEN_STORAGE_KEY = 'florascan_neon_token';
+const AUTH_BASE_URL = `${API_BASE_URL}/api/auth`;
 
-class NeonAuthClient {
+const SESSION_STORAGE_KEY = 'krishi_sakha_session';
+const TOKEN_STORAGE_KEY = 'krishi_sakha_token';
+
+class KrishiAuthClient {
   constructor() {
-    this.baseUrl = NEON_AUTH_URL;
+    this.baseUrl = AUTH_BASE_URL;
     this._listeners = new Set();
   }
 
@@ -59,68 +60,52 @@ class NeonAuthClient {
     return state.user;
   }
 
-  async _fetchToken() {
-    try {
-      const res = await fetch(`${this.baseUrl}/token`, {
-        method: 'GET',
-        credentials: 'include',
-        headers: {
-          'Origin': window.location.origin
-        }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.token) {
-          localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
-          return data.token;
-        }
-      }
-    } catch (err) {
-      console.warn('Failed to fetch Neon JWT token:', err);
+  getAuthHeaders() {
+    const token = this.getToken();
+    const headers = {
+      'Content-Type': 'application/json'
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
     }
-    return null;
+    return headers;
   }
 
-  async signUp({ email, password, name }) {
-    const res = await fetch(`${this.baseUrl}/sign-up/email`, {
+  async signUp({ email, password, name, confirmPassword, confirm_password }) {
+    const res = await fetch(`${this.baseUrl}/register`, {
       method: 'POST',
-      credentials: 'include',
       headers: {
-        'Content-Type': 'application/json',
-        'Origin': window.location.origin
+        'Content-Type': 'application/json'
       },
       body: JSON.stringify({
         email: email.trim(),
         password,
+        confirm_password: confirmPassword || confirm_password || password,
         name: name?.trim() || email.split('@')[0]
       })
     });
 
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data?.message || data?.error || 'Registration failed');
+      throw new Error(data?.error || data?.message || 'Registration failed');
     }
 
     if (data.user) {
       localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(data.user));
     }
-    // Fetch and cache verified JWT token
-    const token = await this._fetchToken();
-    if (!token && data.token) {
+    if (data.token) {
       localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
     }
 
     this._notify();
-    return { user: data.user, token: this.getToken() };
+    return { user: data.user, token: data.token };
   }
 
   async signIn({ email, password }) {
-    const res = await fetch(`${this.baseUrl}/sign-in/email`, {
+    const res = await fetch(`${this.baseUrl}/login`, {
       method: 'POST',
-      credentials: 'include',
       headers: {
-        'Content-Type': 'application/json',
-        'Origin': window.location.origin
+        'Content-Type': 'application/json'
       },
       body: JSON.stringify({
         email: email.trim(),
@@ -128,61 +113,98 @@ class NeonAuthClient {
       })
     });
 
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data?.message || data?.error || 'Invalid credentials');
+      throw new Error(data?.error || data?.message || 'Invalid email or password');
     }
 
     if (data.user) {
       localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(data.user));
     }
-    // Fetch and cache verified JWT token
-    const token = await this._fetchToken();
-    if (!token && data.token) {
+    if (data.token) {
       localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
     }
 
     this._notify();
-    return { user: data.user, token: this.getToken() };
+    return { user: data.user, token: data.token };
   }
 
-  async signInWithGoogle() {
-    const res = await fetch(`${this.baseUrl}/sign-in/social`, {
+  async signInWithGoogle(payload = {}) {
+    try {
+      const res = await fetch(`${this.baseUrl}/google`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(payload)
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || data?.message || 'Google sign-in was rejected by the server.');
+      }
+
+      if (data.user) {
+        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(data.user));
+      }
+      if (data.token) {
+        localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
+      }
+
+      this._notify();
+      return { user: data.user, token: data.token };
+    } catch (err) {
+      if (err.name === 'TypeError' && err.message?.includes('fetch')) {
+        throw new Error(`Unable to connect to authentication server at ${this.baseUrl}. Please verify the backend is running.`);
+      }
+      throw err;
+    }
+  }
+
+  async forgotPassword(email) {
+    const res = await fetch(`${this.baseUrl}/forgot-password`, {
       method: 'POST',
-      credentials: 'include',
       headers: {
-        'Content-Type': 'application/json',
-        'Origin': window.location.origin
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ email: email.trim() })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || data?.message || 'Password recovery failed');
+    }
+    return data;
+  }
+
+  async resetPassword({ email, password, confirmPassword }) {
+    const res = await fetch(`${this.baseUrl}/reset-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        provider: 'google',
-        callbackURL: window.location.origin
+        email: email.trim(),
+        password,
+        confirm_password: confirmPassword || password
       })
     });
 
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data?.message || data?.error || 'Failed to start Google sign-in');
-    }
-
-    if (data?.url) {
-      window.location.href = data.url;
-      return { redirect: true, url: data.url };
+      throw new Error(data?.error || data?.message || 'Password reset failed');
     }
     return data;
   }
 
   async signOut() {
     try {
-      await fetch(`${this.baseUrl}/sign-out`, {
+      await fetch(`${this.baseUrl}/logout`, {
         method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Origin': window.location.origin
-        }
+        headers: this.getAuthHeaders()
       });
     } catch (err) {
-      console.warn('Error reporting sign-out to Neon Auth:', err);
+      console.warn('Sign-out error:', err);
     }
 
     localStorage.removeItem(SESSION_STORAGE_KEY);
@@ -191,28 +213,89 @@ class NeonAuthClient {
   }
 
   async refreshSession() {
+    const token = this.getToken();
+    if (!token) return this.getState();
+
     try {
-      const res = await fetch(`${this.baseUrl}/get-session`, {
+      const res = await fetch(`${this.baseUrl}/me`, {
         method: 'GET',
-        credentials: 'include',
-        headers: {
-          'Origin': window.location.origin
-        }
+        headers: this.getAuthHeaders()
       });
       if (res.ok) {
         const data = await res.json();
         if (data?.user) {
           localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(data.user));
-          await this._fetchToken();
           this._notify();
           return this.getState();
         }
+      } else if (res.status === 401) {
+        // Expired token
+        localStorage.removeItem(SESSION_STORAGE_KEY);
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+        this._notify();
       }
     } catch (err) {
       console.debug('Session check offline or unauthenticated:', err);
     }
     return this.getState();
   }
+
+  async getProfile() {
+    const res = await fetch(`${this.baseUrl}/profile`, {
+      method: 'GET',
+      headers: this.getAuthHeaders()
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error || 'Failed to fetch profile');
+    return data.profile;
+  }
+
+  async updateProfile(profileData) {
+    const res = await fetch(`${this.baseUrl}/profile`, {
+      method: 'PUT',
+      headers: this.getAuthHeaders(),
+      body: JSON.stringify(profileData)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error || 'Failed to update profile');
+    if (data.user) {
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(data.user));
+      this._notify();
+    }
+    return data;
+  }
+
+  // Dashboard Saved Advice
+  async getSavedAdvice() {
+    const res = await fetch(`${API_BASE_URL}/api/advice`, {
+      method: 'GET',
+      headers: this.getAuthHeaders()
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error || 'Failed to fetch saved advice');
+    return data.advice || [];
+  }
+
+  async saveAdvice(adviceData) {
+    const res = await fetch(`${API_BASE_URL}/api/advice`, {
+      method: 'POST',
+      headers: this.getAuthHeaders(),
+      body: JSON.stringify(adviceData)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error || 'Failed to save advice');
+    return data.advice;
+  }
+
+  async deleteAdvice(adviceId) {
+    const res = await fetch(`${API_BASE_URL}/api/advice/${adviceId}`, {
+      method: 'DELETE',
+      headers: this.getAuthHeaders()
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error || 'Failed to delete advice');
+    return true;
+  }
 }
 
-export const authClient = new NeonAuthClient();
+export const authClient = new KrishiAuthClient();

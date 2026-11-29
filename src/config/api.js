@@ -7,7 +7,9 @@
 
 export const API_BASE_URL = (
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) ||
-  'http://127.0.0.1:5000'
+  (typeof window !== 'undefined' && window.location?.hostname
+    ? `${window.location.protocol}//${window.location.hostname}:5000`
+    : 'http://127.0.0.1:5000')
 ).replace(/\/+$/, '');
 
 // Free instances on Render or Railway spin down / sleep after periods of inactivity.

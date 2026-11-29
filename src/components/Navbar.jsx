@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Camera, BookOpen, Info, Users, Menu, X, Columns, Clock, User, Database } from 'lucide-react';
+import { Camera, BookOpen, Info, Users, Menu, X, Clock, LayoutDashboard } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
@@ -12,7 +12,11 @@ export default function Navbar({
   onOpenTeam,
   onOpenGuide,
   onOpenHistory,
-  onOpenAuth = () => {}
+  onOpenAuth = () => {},
+  onOpenDashboard = null,
+  currentView = 'home',
+  onGoHome = null,
+  onOpenStudio = null
 }) {
   const { language: contextLanguage, setLanguage, t } = useLanguage();
   const language = propLanguage || contextLanguage;
@@ -25,60 +29,122 @@ export default function Navbar({
     }
   };
 
-  // Navigation display mode: 'button' (One Button) or 'row' (Full Bar)
-  const [navMode, setNavMode] = useState(() => {
-    return localStorage.getItem('florascan_nav_mode') || 'button';
-  });
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [currentTab, setCurrentTab] = useState(activeTab);
-  const [activePill, setActivePill] = useState('home');
+  const [activePill, setActivePill] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const hash = window.location.hash;
+      if (hash === '#studio' || currentView === 'studio') return 'studio';
+      if (hash === '#about' || currentView === 'about') return 'about';
+      if (hash === '#contact') return 'contact';
+    }
+    return 'home';
+  });
+
   const navRef = useRef(null);
   const dropdownRef = useRef(null);
 
+  // Sync active pill with currentView, hash changes, and browser back/forward history
+  useEffect(() => {
+    const syncActivePillFromRoute = () => {
+      const hash = window.location.hash;
+      if (currentView === 'studio' || hash === '#studio') {
+        setActivePill('studio');
+      } else if (currentView === 'about' || hash === '#about') {
+        setActivePill('about');
+      } else if (hash === '#contact') {
+        setActivePill('contact');
+      } else if (hash === '#home' || hash === '' || hash === '#') {
+        setActivePill('home');
+      }
+    };
+
+    syncActivePillFromRoute();
+    window.addEventListener('hashchange', syncActivePillFromRoute);
+    window.addEventListener('popstate', syncActivePillFromRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncActivePillFromRoute);
+      window.removeEventListener('popstate', syncActivePillFromRoute);
+    };
+  }, [currentView]);
+
+  // Synchronize active pill dynamically on scroll (when on home page)
+  useEffect(() => {
+    if (currentView === 'about' || currentView === 'studio') return;
+
+    const handleScroll = () => {
+      const contactEl = document.getElementById('contact');
+      if (contactEl) {
+        const rect = contactEl.getBoundingClientRect();
+        // If contact section is in viewport or near bottom
+        if (rect.top <= window.innerHeight * 0.75) {
+          setActivePill('contact');
+          return;
+        }
+      }
+      if (window.scrollY < 280) {
+        setActivePill('home');
+      }
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [currentView]);
+
+  // Navigation click handler for floating pills
   const handlePillClick = (key) => {
     setActivePill(key);
     setIsMenuOpen(false);
+
     if (key === 'home') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (onGoHome) {
+        onGoHome();
+      } else {
+        if (window.history.pushState) {
+          window.history.pushState(null, '', '#home');
+        } else {
+          window.location.hash = '#home';
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } else if (key === 'studio') {
+      if (onOpenStudio) {
+        onOpenStudio();
+      } else {
+        if (window.history.pushState) {
+          window.history.pushState(null, '', '#studio');
+        } else {
+          window.location.hash = '#studio';
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     } else if (key === 'about') {
-      if (onOpenAbout) onOpenAbout();
+      if (onOpenAbout) {
+        onOpenAbout();
+      } else {
+        window.location.hash = '#about';
+      }
     } else if (key === 'contact') {
-      const el = document.getElementById('contact');
-      if (el) el.scrollIntoView({ behavior: 'smooth' });
-      else window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+      if ((currentView === 'about' || currentView === 'studio') && onGoHome) {
+        onGoHome();
+      }
+      if (window.history.pushState) {
+        window.history.pushState(null, '', '#contact');
+      } else {
+        window.location.hash = '#contact';
+      }
+      setTimeout(() => {
+        const el = document.getElementById('contact');
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth' });
+        } else {
+          window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+        }
+      }, 50);
     }
   };
 
-  // Sync internal active tab if prop changes
-  useEffect(() => {
-    if (activeTab) setCurrentTab(activeTab);
-  }, [activeTab]);
-
-  // Persist preference
-  useEffect(() => {
-    localStorage.setItem('florascan_nav_mode', navMode);
-  }, [navMode]);
-
-  // Smooth scroll to Diagnostic Studio
-  const scrollToStudio = (e) => {
-    if (e) e.preventDefault();
-    setCurrentTab('studio');
-    setIsMenuOpen(false);
-    const el = document.getElementById('diagnosticStudio');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
-
-
-
-  const handleNavClick = (tabKey, callback) => {
-    setCurrentTab(tabKey);
-    setIsMenuOpen(false);
-    if (callback) callback();
-  };
-
-  // Close mobile drawer / dropdown on outside tap or Escape key
+  // Close menu on outside click or Escape key
   useEffect(() => {
     const handleClickOutside = (event) => {
       if (navRef.current && !navRef.current.contains(event.target)) {
@@ -105,7 +171,23 @@ export default function Navbar({
     };
   }, [isMenuOpen]);
 
-  // Navigation Items Specification (Reference: Image 1 & 2)
+  const handleNavClick = (tabKey, callback) => {
+    setCurrentTab(tabKey);
+    setIsMenuOpen(false);
+    if (callback) callback();
+  };
+
+  const scrollToStudio = (e) => {
+    if (e) e.preventDefault();
+    if (onOpenStudio) {
+      onOpenStudio();
+    } else {
+      window.location.hash = '#studio';
+    }
+    setCurrentTab('studio');
+    setIsMenuOpen(false);
+  };
+
   const navItems = [
     {
       key: 'studio',
@@ -115,6 +197,17 @@ export default function Navbar({
       isAnchor: true,
       href: '#diagnosticStudio'
     },
+    ...(isAuthenticated && onOpenDashboard
+      ? [
+          {
+            key: 'dashboard',
+            label: 'Farmer Dashboard',
+            icon: LayoutDashboard,
+            onClick: () => handleNavClick('dashboard', onOpenDashboard),
+            isAnchor: false
+          }
+        ]
+      : []),
     {
       key: 'guide',
       label: t('navGuide'),
@@ -142,98 +235,105 @@ export default function Navbar({
       icon: Users,
       onClick: () => handleNavClick('team', onOpenTeam),
       isAnchor: false
-    },
-    {
-      key: 'auth',
-      label: isAuthenticated ? (user?.name || user?.email || t('cloudAccount')) : t('signInOrAccount'),
-      icon: User,
-      onClick: () => handleNavClick('auth', onOpenAuth),
-      isAnchor: false
     }
   ];
 
   return (
     <header
       ref={navRef}
-      className="sticky top-0 z-50 w-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-emerald-500/20 text-slate-800 dark:text-white shadow-sm dark:shadow-lg dark:shadow-black/25 transition-colors duration-300"
+      className="sticky top-0 z-50 w-full h-[72px] sm:h-[80px] lg:h-[84px] px-4 sm:px-6 md:px-8 lg:px-12 xl:px-14 flex items-center pointer-events-none transition-all duration-300"
     >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16 relative">
-          
-          {/* Left Section: Brand Logo */}
-          <div className="flex items-center space-x-3">
-            <a 
-              href="#home" 
-              onClick={(e) => {
-                e.preventDefault();
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="flex items-center space-x-2 font-extrabold text-xl tracking-tight group"
-            >
-              <span className="text-2xl drop-shadow-[0_2px_10px_rgba(16,185,129,0.5)] transform group-hover:scale-105 transition-transform">
-                🌿
-              </span>
-              <span className="font-bold bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-500 dark:from-emerald-400 dark:via-teal-300 dark:to-emerald-500 bg-clip-text text-transparent font-heading">
-                FloraScan AI
-              </span>
-            </a>
-          </div>
-
-          {/* Center Section: Rounded Pill Navigation Bar (Home, About, Contact Us) */}
-          <nav 
-            className="hidden md:inline-flex items-center bg-[#f4f4f5] dark:bg-slate-800/95 p-1 rounded-full border border-slate-200/90 dark:border-slate-700/80 shadow-xs"
-            aria-label="Top Pill Navigation"
+      <div className="max-w-[1260px] w-full mx-auto flex items-center justify-between relative">
+        
+        {/* Left Section: Brand Logo in a subtle matching capsule */}
+        <div className="flex-1 flex items-center justify-start pointer-events-auto">
+          <a 
+            href="#home" 
+            onClick={(e) => {
+              e.preventDefault();
+              handlePillClick('home');
+            }}
+            className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-1.5 rounded-full bg-white/95 dark:bg-emerald-950/90 backdrop-blur-md border border-emerald-500/20 dark:border-emerald-400/20 shadow-[0_4px_18px_rgba(6,78,59,0.08)] hover:shadow-md transition-all duration-200 group cursor-pointer"
+            title="FloraScan AI - Home"
           >
+            <span className="text-lg sm:text-xl transform group-hover:scale-110 transition-transform">🌿</span>
+            <span className="hidden sm:inline font-extrabold text-xs sm:text-sm text-emerald-900 dark:text-emerald-100 font-heading tracking-tight">
+              FloraScan <span className="text-emerald-600 dark:text-emerald-400">AI</span>
+            </span>
+          </a>
+        </div>
+
+        {/* Center Section: Modern AgriTech Floating Pill Navigation Bar */}
+        <div className="flex-shrink-0 flex items-center justify-center pointer-events-auto">
+          <nav 
+            className="inline-flex items-center bg-white/95 dark:bg-emerald-950/90 backdrop-blur-md p-1 sm:p-1.5 rounded-full border border-emerald-500/20 dark:border-emerald-400/20 shadow-[0_4px_18px_rgba(6,78,59,0.08)] transition-all duration-200 gap-0.5 sm:gap-1"
+            aria-label="Top Floating Pill Navigation"
+            style={{ borderRadius: '999px' }}
+          >
+            {/* Home Pill */}
             <button
               type="button"
               onClick={() => handlePillClick('home')}
-              className={`px-4 lg:px-5 py-1.5 rounded-full text-xs lg:text-sm font-bold tracking-tight transition-all duration-200 cursor-pointer ${
+              className={`px-3.5 sm:px-5 py-1.5 rounded-full text-xs sm:text-sm tracking-tight transition-all duration-200 ease-in-out cursor-pointer select-none ${
                 activePill === 'home'
-                  ? 'bg-[#3f3f46] text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  ? 'bg-emerald-700 dark:bg-emerald-600 text-white font-bold shadow-sm'
+                  : 'bg-transparent text-slate-700 dark:text-emerald-100/90 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-emerald-500/10 font-medium'
               }`}
+              style={{ borderRadius: '999px' }}
             >
               {t('navHome')}
             </button>
 
+            {/* About Pill */}
             <button
               type="button"
               onClick={() => handlePillClick('about')}
-              className={`px-3.5 lg:px-4 py-1.5 rounded-full text-xs lg:text-sm font-medium tracking-tight transition-all duration-200 cursor-pointer ${
+              className={`px-3 sm:px-4.5 py-1.5 rounded-full text-xs sm:text-sm tracking-tight transition-all duration-200 ease-in-out cursor-pointer select-none ${
                 activePill === 'about'
-                  ? 'bg-[#3f3f46] text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  ? 'bg-emerald-700 dark:bg-emerald-600 text-white font-bold shadow-sm'
+                  : 'bg-transparent text-slate-700 dark:text-emerald-100/90 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-emerald-500/10 font-medium'
               }`}
+              style={{ borderRadius: '999px' }}
             >
-              {t('navAbout')}
+              {language === 'en' ? 'About' : t('navAbout')}
             </button>
 
+            {/* Contact Us Pill */}
             <button
               type="button"
               onClick={() => handlePillClick('contact')}
-              className={`px-3.5 lg:px-4 py-1.5 rounded-full text-xs lg:text-sm font-medium tracking-tight transition-all duration-200 cursor-pointer ${
+              className={`px-3 sm:px-4.5 py-1.5 rounded-full text-xs sm:text-sm tracking-tight transition-all duration-200 ease-in-out cursor-pointer select-none ${
                 activePill === 'contact'
-                  ? 'bg-[#3f3f46] text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  ? 'bg-emerald-700 dark:bg-emerald-600 text-white font-bold shadow-sm'
+                  : 'bg-transparent text-slate-700 dark:text-emerald-100/90 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-emerald-500/10 font-medium'
               }`}
+              style={{ borderRadius: '999px' }}
             >
               {t('navContact')}
             </button>
           </nav>
+        </div>
 
-          {/* Right Navigation Controls: Theme Toggle, Multi-Language Switcher & Hamburger Button */}
-          <div className="relative flex items-center gap-3">
-            {/* Dark / Light Mode Animated Sliding Switch */}
-            <ThemeToggle />
+        {/* Right Section: Standalone Theme Toggle + Language & Menu Capsule */}
+        <div className="flex-1 flex items-center justify-end gap-2 sm:gap-2.5 pointer-events-auto">
+          {/* Standalone Theme Toggle Button (Separated from the utility bar) */}
+          <div className="flex items-center">
+            <ThemeToggle className="shadow-[0_4px_18px_rgba(0,0,0,0.07)] hover:shadow-md" />
+          </div>
 
-            {/* Multi-Language Dropdown Switcher */}
-            <div className="language-picker-container">
+          {/* Language & Menu Capsule */}
+          <div 
+            className="flex items-center gap-1.5 sm:gap-2 bg-[#F8F6F2]/95 dark:bg-[#1e242d]/95 backdrop-blur-md p-1 sm:p-1.5 rounded-full border border-black/[0.06] dark:border-white/[0.08] shadow-[0_4px_18px_rgba(0,0,0,0.07)]"
+            style={{ borderRadius: '999px' }}
+          >
+            {/* Multi-Language Dropdown Switcher (full language names) */}
+            <div className="language-picker-container !min-h-0 !h-8 !py-0 !px-2 sm:!px-2.5 !rounded-full !bg-transparent !border-0 !shadow-none flex items-center gap-1 sm:gap-1.5">
               <label htmlFor="languageSelect" className="sr-only">{t('selectLanguage')}</label>
-              <span className="lang-icon">🌐</span>
+              <span className="lang-icon text-xs sm:text-sm">🌐</span>
               <select
                 id="languageSelect"
                 name="language"
-                className="lang-dropdown"
+                className="lang-dropdown text-xs sm:text-sm font-medium cursor-pointer focus:outline-none !pr-4.5"
                 value={language}
                 onChange={(e) => handleLanguageSwitch(e.target.value)}
                 aria-label={t('selectLanguage')}
@@ -244,26 +344,7 @@ export default function Navbar({
               </select>
             </div>
 
-            {/* User Account / Cloud Sync Button */}
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className={`min-h-[44px] px-3 py-1.5 rounded-2xl border transition-all duration-200 flex items-center gap-2 text-xs font-bold shadow-xs cursor-pointer active:scale-95 ${
-                isAuthenticated
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-600/40 text-emerald-700 dark:text-emerald-400'
-                  : 'bg-[#f0f4f8] dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-emerald-400 hover:text-emerald-600'
-              }`}
-              title={isAuthenticated ? t('titleSignedInAs', { email: user?.email }) : t('titleSignInToSync')}
-            >
-              <User className="w-4 h-4 flex-shrink-0" />
-              <span className="hidden sm:inline max-w-[120px] truncate">
-                {isAuthenticated ? (user?.name || user?.email?.split('@')[0]) : t('signIn')}
-              </span>
-              {isAuthenticated && (
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-              )}
-            </button>
-
+            {/* Hamburger / Full Menu Button */}
             <button
               id="hamburgerBtn"
               type="button"
@@ -271,173 +352,101 @@ export default function Navbar({
                 e.stopPropagation();
                 setIsMenuOpen((prev) => !prev);
               }}
-              className={`w-11 h-11 rounded-2xl border-2 transition-all duration-200 flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-emerald-400/50 shadow-sm cursor-pointer active:scale-95 ${
+              className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full transition-all duration-200 flex items-center justify-center focus:outline-none cursor-pointer active:scale-95 ${
                 isMenuOpen
-                  ? 'border-[#50de68] dark:border-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400'
-                  : 'bg-[#f0f4f8] dark:bg-slate-800 border-[#50de68] dark:border-emerald-400 text-[#334155] dark:text-slate-200 hover:border-emerald-400 hover:bg-[#e4ebf2] dark:hover:bg-slate-700'
+                  ? 'bg-[#555555] text-white shadow-sm'
+                  : 'text-[#555555] dark:text-slate-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
               }`}
+              style={{ borderRadius: '999px' }}
               aria-label={t('toggleNavMenu')}
               aria-expanded={isMenuOpen}
               title={t('navMenuTitle')}
             >
               {isMenuOpen ? (
-                <X className="w-6 h-6 text-emerald-600 dark:text-emerald-400 transition-transform duration-200" strokeWidth={2.5} />
+                <X className="w-4 h-4 transition-transform duration-200" strokeWidth={2.2} />
               ) : (
-                <Menu className="w-6 h-6 text-[#334155] dark:text-slate-200 transition-transform duration-200" strokeWidth={2.5} />
+                <Menu className="w-4 h-4 transition-transform duration-200" strokeWidth={2.2} />
               )}
             </button>
+          </div>
 
-            {/* Desktop Floating Menu Card */}
-            {isMenuOpen && (
-              <div
-                ref={dropdownRef}
-                className="hidden md:block absolute right-0 top-full mt-2.5 w-64 bg-white/98 dark:bg-slate-900/98 border border-slate-200 dark:border-emerald-500/30 rounded-2xl shadow-xl dark:shadow-2xl backdrop-blur-xl p-2.5 z-50 animate-scale-up text-slate-800 dark:text-white"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800/80 mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                  <span>{t('navHeader')}</span>
-                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono lowercase">{t('navBadge')}</span>
-                </div>
-                <div className="space-y-1">
-                  {navItems.map((item) => {
-                    const Icon = item.icon;
-                    const isActive = currentTab === item.key;
-                    const itemClass = `w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-all active:scale-95 cursor-pointer ${
-                      isActive
-                        ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 font-semibold border-l-2 border-emerald-500 dark:border-emerald-400'
-                        : 'text-slate-700 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                    }`;
+          {/* Unified Floating Dropdown Menu Card (Desktop and Mobile) */}
+          {isMenuOpen && (
+            <div
+              ref={dropdownRef}
+              className="absolute right-0 top-full mt-2.5 w-64 max-w-[calc(100vw-2rem)] bg-white/98 dark:bg-slate-900/98 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl dark:shadow-2xl backdrop-blur-xl p-2.5 z-50 animate-scale-up text-slate-800 dark:text-white"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800/80 mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                <span>{t('navHeader')}</span>
+                <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono lowercase">{t('navBadge')}</span>
+              </div>
 
-                    return item.isAnchor ? (
-                      <a
-                        key={item.key}
-                        href={item.href}
-                        onClick={item.onClick}
-                        className={itemClass}
-                      >
-                        <Icon className="w-[18px] h-[18px] flex-shrink-0 transition-colors" />
-                        <span>{item.label}</span>
-                      </a>
-                    ) : (
-                      <button
-                        key={item.key}
-                        type="button"
-                        onClick={item.onClick}
-                        className={itemClass}
-                      >
-                        <Icon className="w-[18px] h-[18px] flex-shrink-0 transition-colors" />
-                        <span>{item.label}</span>
-                      </button>
-                    );
-                  })}
+              {/* Mobile Language Switcher Row */}
+              <div className="sm:hidden flex flex-col gap-1.5 px-3 py-2 bg-slate-100 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700/70 mb-2">
+                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                  <span>🌐</span>
+                  <span>Select Language</span>
+                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {[
+                    { code: 'en', label: 'English' },
+                    { code: 'kn', label: 'ಕನ್ನಡ (Kannada)' },
+                    { code: 'hi', label: 'हिंदी (Hindi)' }
+                  ].map((lang) => (
+                    <button
+                      key={lang.code}
+                      type="button"
+                      onClick={() => handleLanguageSwitch(lang.code)}
+                      className={`px-2.5 py-1 text-xs rounded-lg font-medium transition-all cursor-pointer ${
+                        language === lang.code
+                          ? 'bg-[#555555] text-white shadow-xs font-semibold'
+                          : 'bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-600'
+                      }`}
+                    >
+                      {lang.label}
+                    </button>
+                  ))}
                 </div>
               </div>
-            )}
-          </div>
+
+              <div className="space-y-1">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = currentTab === item.key;
+                  const itemClass = `w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-all active:scale-95 cursor-pointer ${
+                    isActive
+                      ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 font-semibold border-l-2 border-emerald-500 dark:border-emerald-400'
+                      : 'text-slate-700 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                  }`;
+
+                  return item.isAnchor ? (
+                    <a
+                      key={item.key}
+                      href={item.href}
+                      onClick={item.onClick}
+                      className={itemClass}
+                    >
+                      <Icon className="w-[18px] h-[18px] flex-shrink-0 transition-colors" />
+                      <span>{item.label}</span>
+                    </a>
+                  ) : (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={item.onClick}
+                      className={itemClass}
+                    >
+                      <Icon className="w-[18px] h-[18px] flex-shrink-0 transition-colors" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
-
-      {/* Mobile Slide-Down Drawer */}
-      {isMenuOpen && (
-        <div className="md:hidden bg-white/98 dark:bg-slate-900/98 border-b border-slate-200 dark:border-emerald-500/20 px-4 pt-3 pb-5 space-y-3 animate-fade-in shadow-xl dark:shadow-2xl backdrop-blur-md">
-          {/* Mobile Language Switcher Row */}
-          <div className="flex items-center justify-between px-3 py-2 bg-slate-100 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700/70">
-            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-              <span>🌐</span>
-              <span>Language / ಭಾಷೆ / भाषा</span>
-            </span>
-            <div className="flex items-center gap-1">
-              {[
-                { code: 'en', label: 'EN' },
-                { code: 'kn', label: 'ಕನ್ನಡ' },
-                { code: 'hi', label: 'हिंदी' }
-              ].map((lang) => (
-                <button
-                  key={lang.code}
-                  type="button"
-                  onClick={() => handleLanguageSwitch(lang.code)}
-                  className={`px-2.5 py-1 text-xs rounded-lg font-bold transition-all cursor-pointer ${
-                    language === lang.code
-                      ? 'bg-emerald-600 text-white shadow-xs'
-                      : 'bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-emerald-50'
-                  }`}
-                >
-                  {lang.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Quick Pill Bar for Mobile */}
-          <div className="flex items-center justify-center p-1 bg-[#f4f4f5] dark:bg-slate-800 rounded-full border border-slate-200 dark:border-slate-700 w-fit mx-auto mb-2">
-
-            <button
-              type="button"
-              onClick={() => handlePillClick('home')}
-              className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
-                activePill === 'home'
-                  ? 'bg-[#3f3f46] text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              {t('navHome')}
-            </button>
-            <button
-              type="button"
-              onClick={() => handlePillClick('about')}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer ${
-                activePill === 'about'
-                  ? 'bg-[#3f3f46] text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              {t('navAbout')}
-            </button>
-            <button
-              type="button"
-              onClick={() => handlePillClick('contact')}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer ${
-                activePill === 'contact'
-                  ? 'bg-[#3f3f46] text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              {t('navContact')}
-            </button>
-          </div>
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = currentTab === item.key;
-            const mobileClass = `w-full min-h-[48px] flex items-center gap-3 px-4 py-3 rounded-xl text-base font-semibold text-left transition-all active:scale-95 cursor-pointer ${
-              isActive
-                ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-slate-800/90 border-l-4 border-emerald-500 dark:border-emerald-400 shadow-sm'
-                : 'text-slate-700 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800/80'
-            }`;
-
-            return item.isAnchor ? (
-              <a
-                key={item.key}
-                href={item.href}
-                onClick={item.onClick}
-                className={mobileClass}
-              >
-                <Icon className="w-5 h-5 flex-shrink-0 transition-colors text-emerald-500" />
-                <span>{item.label}</span>
-              </a>
-            ) : (
-              <button
-                key={item.key}
-                type="button"
-                onClick={item.onClick}
-                className={mobileClass}
-              >
-                <Icon className="w-5 h-5 flex-shrink-0 transition-colors text-emerald-500" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
     </header>
   );
 }
