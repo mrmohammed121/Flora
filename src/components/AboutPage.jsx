@@ -51,11 +51,11 @@ export default function AboutPage({ onBackToHome, onOpenGuide, onOpenAssistant }
               className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold text-xs sm:text-sm cursor-pointer transition-colors border border-slate-250 dark:border-slate-700"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>Back to Diagnostic Studio</span>
+              <span>{t('navHome', 'Back to Home')}</span>
             </button>
             <span className="hidden sm:inline text-xs text-slate-400">/</span>
             <span className="hidden sm:inline text-xs font-semibold text-slate-500 dark:text-slate-400">
-              About Us & Platform Architecture
+              {t('navAbout', 'About Us')}
             </span>
           </div>
 
@@ -93,11 +93,11 @@ export default function AboutPage({ onBackToHome, onOpenGuide, onOpenAssistant }
           </div>
 
           <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-            About <span className="bg-gradient-to-r from-emerald-600 to-teal-500 dark:from-emerald-400 dark:to-teal-300 bg-clip-text text-transparent">FloraScan AI</span> & Krishi Sakha
+            {t('aboutTitle', 'About FloraScan AI')}
           </h1>
 
           <p className="max-w-3xl mx-auto text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed font-normal">
-            Bridging the divide between cutting-edge computational plant pathology and smallholder agricultural fields with instant leaf diagnosis, OpenCV lesion quantification, and certified fungicide stewardship.
+            {t('aboutMissionDesc', 'FloraScan AI bridges the gap between laboratory foliar diagnosis and rural farm operations. By providing instant edge-based disease identification, OpenCV HSV necrosis quantification, and FRAC-aligned treatment plans, we help protect crop yields and prevent fungicide resistance.')}
           </p>
 
           <div className="flex flex-wrap items-center justify-center gap-2 pt-2 text-xs font-semibold">

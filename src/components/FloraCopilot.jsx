@@ -873,19 +873,17 @@ export default function FloraCopilot({ diagnosisData = null, currentLanguage = n
               }}
               className="flex items-center gap-2"
             >
-              {/* Image Upload Input with capture="environment" for native camera option */}
+              {/* Image Upload Input for gallery & camera options */}
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
-                capture="environment"
+                accept="image/*,image/jpeg,image/png,image/webp,image/jpg"
                 onChange={handleImageSelect}
-                className="hidden"
+                className="sr-only"
                 id="copilotImageInput"
               />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
+              <label
+                htmlFor="copilotImageInput"
                 className={`min-w-[44px] min-h-[44px] p-2.5 rounded-xl border transition-all active:scale-95 cursor-pointer flex items-center justify-center ${
                   selectedImage
                     ? "bg-emerald-100 dark:bg-emerald-950/60 border-emerald-500 text-emerald-600 dark:text-emerald-400"
@@ -895,7 +893,7 @@ export default function FloraCopilot({ diagnosisData = null, currentLanguage = n
                 aria-label="Attach Leaf Photo"
               >
                 <Paperclip className="w-5 h-5" />
-              </button>
+              </label>
 
               {/* Text Input - 16px font size on mobile prevents browser auto-zoom */}
               <input
