@@ -23,6 +23,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 import json
 import re
+import uuid
 import base64
 import urllib.request
 from flask import Flask, request, jsonify, render_template, g
@@ -88,7 +89,7 @@ CORS(
         ]
     }},
     supports_credentials=True,
-    allow_headers=["Content-Type", "Authorization", "X-Requested-With", "Accept"],
+    allow_headers=["Content-Type", "Authorization", "X-Requested-With", "Accept", "X-Request-Id"],
     methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"]
 )
 
@@ -100,7 +101,7 @@ def handle_options_preflight():
         origin = request.headers.get("Origin") or "*"
         response.headers["Access-Control-Allow-Origin"] = origin
         response.headers["Access-Control-Allow-Credentials"] = "true"
-        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Requested-With, Accept"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Requested-With, Accept, X-Request-Id"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
         response.headers["Access-Control-Max-Age"] = "86400"
         return response
@@ -112,7 +113,7 @@ def add_cors_headers(response):
     if origin:
         response.headers["Access-Control-Allow-Origin"] = origin
         response.headers["Access-Control-Allow-Credentials"] = "true"
-        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Requested-With, Accept"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Requested-With, Accept, X-Request-Id"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
     return response
 
@@ -645,6 +646,127 @@ def model_info():
     })
 
 
+def _build_diagnostic_report_markdown(result: dict) -> str:
+    """Formats a structured diagnostic markdown report strictly from observed prediction fields."""
+    crop = result.get("crop") or "Unknown"
+    sci = result.get("scientific_name") or "Information unavailable"
+    conf = result.get("confidence_percent", result.get("confidence", 0.0))
+    cat = (result.get("botanical_host") or {}).get("category") or "N/A"
+    disease = result.get("disease") or result.get("prediction") or "Information unavailable"
+    area = result.get("affected_area_pct", 0.0)
+    sev = result.get("severity") or "None"
+    symptoms = result.get("symptoms") or []
+    sym_str = "; ".join(symptoms[:3]) if isinstance(symptoms, list) and symptoms else "Information unavailable"
+    causes = result.get("causes") or "Information unavailable"
+    cultural = result.get("cultural_management") or []
+    cult_str = "; ".join(cultural[:2]) if isinstance(cultural, list) and cultural else (result.get("cultural_remedy") or "Information unavailable")
+    organic = result.get("organic_remedies") or []
+    org_str = "; ".join(organic[:2]) if isinstance(organic, list) and organic else (result.get("organic_remedy") or "Information unavailable")
+    chems = result.get("active_ingredients") or []
+    if result.get("is_healthy") or result.get("status") == "Healthy":
+        chem_lines = "- **Chemical Intervention:** Not required for healthy foliage."
+    elif result.get("chemical_treatments_allowed") and chems:
+        chem_lines = "\n".join(
+            f"- **{c.get('name', 'Verified Fungicide')}** ({c.get('frac_group', 'N/A')}): {c.get('dosage_knapsack', 'Follow label')} | **PHI:** {c.get('phi', 'Check label')} | **REI:** {c.get('rei', 'Check label')}"
+            for c in chems[:2]
+        )
+    else:
+        chem_lines = "- **Chemical Intervention:** Specific chemical treatment requires verification with a qualified agricultural expert and local product-label guidance."
+
+    return (
+        "# PLANT HEALTH & DIAGNOSTIC REPORT\n\n"
+        "### 1. Specimen Identification\n"
+        f"- **Identified Crop / Host:** {crop} ({sci})\n"
+        f"- **Confidence:** {conf}%\n"
+        f"- **Crop Category:** {cat}\n\n"
+        "### 2. Primary Observations & Visual Symptoms\n"
+        f"- **Observed Foliar Symptoms:** {sym_str}\n"
+        f"- **Estimated Lesion Coverage:** {area}% (Severity: {sev})\n\n"
+        "### 3. Diagnosis & Causes\n"
+        f"- **Primary Condition:** {disease}\n"
+        f"- **Possible Causes:** {causes}\n\n"
+        "### 4. Recommended Treatment & Prevention\n"
+        f"- **Organic Controls:** {org_str}\n"
+        f"- **Cultural & Prevention:** {cult_str}\n"
+        f"{chem_lines}"
+    )
+
+
+def _format_prediction_response(result: dict) -> dict:
+    """Applies consistent frontend response adapters, safety gating, and structured report formatting."""
+    result["disease"] = result.get("prediction", result.get("disease", ""))
+    result["raw_class"] = result.get("class_key", "")
+    result["affected_area_pct"] = result.get("lesion_metrics", {}).get("affected_area_pct", result.get("affected_area_pct", 0.0))
+
+    chem_remedies = result.get("chemical_remedies", [])
+    active_ingredients = []
+    for r in chem_remedies:
+        active_ingredients.append({
+            "name": r.get("name", ""),
+            "type": r.get("frac_group", "Fungicide"),
+            "frac_group": r.get("frac_group", ""),
+            "dosage_knapsack": r.get("dosage_knapsack", ""),
+            "dosage_broadcast": r.get("dosage_broadcast", ""),
+            "phi": r.get("phi", ""),
+            "rei": r.get("rei", ""),
+            "role": r.get("role", ""),
+        })
+    result["active_ingredients"] = active_ingredients
+    result["organic_remedy"] = "; ".join(result.get("organic_remedies", [])) or result.get("organic_remedy", "")
+    result["cultural_remedy"] = "; ".join(result.get("cultural_management", [])) or result.get("cultural_remedy", "")
+
+    if not result.get("is_healthy") and result.get("status") != "Healthy":
+        if not result.get("chemical_treatments_allowed") or not active_ingredients:
+            result["chemical_treatments_allowed"] = False
+            result["active_ingredients"] = []
+            expert_msg = "Specific chemical treatment requires verification with a qualified agricultural expert and local product-label guidance."
+            existing_notice = (result.get("chemical_notice") or "").strip()
+            result["chemical_notice"] = f"{existing_notice} {expert_msg}".strip() if existing_notice and expert_msg not in existing_notice else expert_msg
+
+    category = result.get("botanical_host", {}).get("category", "FOOD_CROP")
+    if not result.get("chemical_treatments_allowed"):
+        result["spraying_schedule"] = None
+        result["safety_ppe"] = None
+    elif category == "ORNAMENTAL":
+        result["spraying_schedule"] = {
+            "frequency": "7 to 10 days during warm, humid conditions",
+            "application_window": "Early morning or late afternoon (Avoid direct sunlight and hot temperatures)",
+            "rainfastness": "Requires 2 to 4 hours rain-free drying window",
+            "special_warning": "CRITICAL: Do NOT spray directly onto open flower petals. Direct chemical contact causes petal scorch and harms pollinating honeybees.",
+        }
+        result["safety_ppe"] = {
+            "ppe": "Chemical-resistant gloves, protective eye goggles, N95 respirator mask.",
+            "rei_summary": "12 hours (until spray has completely dried).",
+            "phi_summary": "Not Applicable (Non-Edible Ornamental Garden Species).",
+        }
+    elif category == "PERENNIAL_ORCHARD":
+        result["spraying_schedule"] = {
+            "frequency": "Calibrate to Tree Row Volume (TRV); spray at early vegetative flush",
+            "application_window": "Calm, low-wind early mornings to prevent spray drift across orchard canopy",
+            "rainfastness": "Requires 3 to 5 hours rain-free drying window",
+        }
+        result["safety_ppe"] = {
+            "ppe": "High-pressure orchard spray suit, chemical respirator, full face shield, nitrile gloves, rubber boots.",
+            "rei_summary": "24 to 48 hours orchard re-entry restriction.",
+            "phi_summary": "Observe strict pre-harvest interval before fruit harvest.",
+        }
+    else:
+        result["spraying_schedule"] = {
+            "frequency": "7 to 10 days during warm, humid conditions",
+            "application_window": "Early morning or late afternoon",
+            "rainfastness": "Requires 2 to 4 hours rain-free drying window",
+        }
+        result["safety_ppe"] = {
+            "ppe": "Chemical-resistant gloves, protective eye goggles, N95 respirator mask, rubber boots.",
+            "rei_summary": "12 to 24 hours re-entry interval.",
+            "phi_summary": "Strictly observe Pre-Harvest Interval (PHI) on pesticide label before picking produce.",
+        }
+
+    if not result.get("diagnostic_report_markdown"):
+        result["diagnostic_report_markdown"] = _build_diagnostic_report_markdown(result)
+    return result
+
+
 # ============================================================================
 # FloraScan AI Leaf Disease Prediction Endpoint
 # ============================================================================
@@ -675,83 +797,41 @@ def predict():
         clarification_answer = None
 
     try:
+        request_id = (
+            request.headers.get("X-Request-Id")
+            or request.form.get("request_id")
+            or uuid.uuid4().hex[:12]
+        )
+        filename = file.filename or "uploaded_image"
         img_bytes = file.read()
         if len(img_bytes) == 0:
-            return jsonify({"error": "Uploaded image file is empty.", "status": "error"}), 400
+            return jsonify({"error": "Uploaded image file is empty.", "status": "error", "request_id": request_id}), 400
 
+        print(
+            f"[FloraScan API] /predict received request_id={request_id} "
+            f"filename={filename!r} size_bytes={len(img_bytes)} crop={crop!r}",
+            flush=True,
+        )
         # Execute 2-tier hierarchical inference pipeline
-        result = get_predictor().predict(img_bytes, crop=crop, clarification_answer=clarification_answer)
+        result = get_predictor().predict(
+            img_bytes,
+            crop=crop,
+            clarification_answer=clarification_answer,
+            request_id=request_id,
+            filename=filename,
+        )
 
         if "error" in result and result.get("status") == "error":
             code = 400 if "Invalid image upload" in result.get("error", "") else 500
             return jsonify(result), code
 
-        # Backwards-compatibility adapters for existing frontend features
-        result["disease"] = result.get("prediction", "")
-        result["raw_class"] = result.get("class_key", "")
-        result["affected_area_pct"] = result.get("lesion_metrics", {}).get("affected_area_pct", 0.0)
-
-        chem_remedies = result.get("chemical_remedies", [])
-        active_ingredients = []
-        for r in chem_remedies:
-            active_ingredients.append({
-                "name": r.get("name", ""),
-                "type": r.get("frac_group", "Fungicide"),
-                "frac_group": r.get("frac_group", ""),
-                "dosage_knapsack": r.get("dosage_knapsack", ""),
-                "dosage_broadcast": r.get("dosage_broadcast", ""),
-                "phi": r.get("phi", ""),
-                "rei": r.get("rei", ""),
-                "role": r.get("role", "")
-            })
-        result["active_ingredients"] = active_ingredients
-        result["organic_remedy"] = "; ".join(result.get("organic_remedies", []))
-        result["cultural_remedy"] = "; ".join(result.get("cultural_management", []))
-
-        category = result.get("botanical_host", {}).get("category", "FOOD_CROP")
-        if not result.get("chemical_treatments_allowed"):
-            result["spraying_schedule"] = None
-            result["safety_ppe"] = None
-        elif category == "ORNAMENTAL":
-            result["spraying_schedule"] = {
-                "frequency": "7 to 10 days during warm, humid conditions",
-                "application_window": "Early morning or late afternoon (Avoid direct sunlight and hot temperatures)",
-                "rainfastness": "Requires 2 to 4 hours rain-free drying window",
-                "special_warning": "CRITICAL: Do NOT spray directly onto open flower petals. Direct chemical contact causes petal scorch and harms pollinating honeybees."
-            }
-            result["safety_ppe"] = {
-                "ppe": "Chemical-resistant gloves, protective eye goggles, N95 respirator mask.",
-                "rei_summary": "12 hours (until spray has completely dried).",
-                "phi_summary": "Not Applicable (Non-Edible Ornamental Garden Species)."
-            }
-        elif category == "PERENNIAL_ORCHARD":
-            result["spraying_schedule"] = {
-                "frequency": "Calibrate to Tree Row Volume (TRV); spray at early vegetative flush",
-                "application_window": "Calm, low-wind early mornings to prevent spray drift across orchard canopy",
-                "rainfastness": "Requires 3 to 5 hours rain-free drying window"
-            }
-            result["safety_ppe"] = {
-                "ppe": "High-pressure orchard spray suit, chemical respirator, full face shield, nitrile gloves, rubber boots.",
-                "rei_summary": "24 to 48 hours orchard re-entry restriction.",
-                "phi_summary": "Observe strict pre-harvest interval before fruit harvest."
-            }
-        else:
-            result["spraying_schedule"] = {
-                "frequency": "7 to 10 days during warm, humid conditions",
-                "application_window": "Early morning or late afternoon",
-                "rainfastness": "Requires 2 to 4 hours rain-free drying window"
-            }
-            result["safety_ppe"] = {
-                "ppe": "Chemical-resistant gloves, protective eye goggles, N95 respirator mask, rubber boots.",
-                "rei_summary": "12 to 24 hours re-entry interval.",
-                "phi_summary": "Strictly observe Pre-Harvest Interval (PHI) on pesticide label before picking produce."
-            }
-
-        return jsonify(result), 200
+        return jsonify(_format_prediction_response(result)), 200
 
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         return jsonify({
-            "error": f"Prediction server error: {str(e)}",
+            "error": f"Prediction failed: {str(e)}",
             "status": "error"
         }), 500
 
@@ -1036,11 +1116,17 @@ def api_vision():
     except Exception as e:
         return jsonify({"success": False, "error": f"Invalid base64 image: {e}"}), 400
 
-    result = get_predictor().predict(img_bytes, crop=selected_crop)
+    request_id = data.get("requestId") or request.headers.get("X-Request-Id") or uuid.uuid4().hex[:12]
+    filename = data.get("filename") or "base64_image.jpg"
+    print(
+        f"[FloraScan API] /api/vision received request_id={request_id} filename={filename!r} size_bytes={len(img_bytes)}",
+        flush=True,
+    )
+    result = get_predictor().predict(img_bytes, crop=selected_crop, request_id=request_id, filename=filename)
     if "error" in result and result.get("status") == "error":
         return jsonify({"success": False, "error": result["error"]}), 400
 
-    return jsonify({"success": True, "result": result}), 200
+    return jsonify({"success": True, "result": _format_prediction_response(result)}), 200
 
 
 @app.route("/api/verify", methods=["POST"])

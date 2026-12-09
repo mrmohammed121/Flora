@@ -17,12 +17,14 @@ import cv2
 import requests
 
 
-# Verified active Gemini endpoints in speed/reliability priority order
+# Reuse persistent TCP/TLS session for fast Gemini API calls
+_HTTP_SESSION = requests.Session()
+
+# Verified fast Gemini endpoints ordered by lowest latency
 DEFAULT_GEMINI_MODELS = [
-    "gemini-3.1-flash-lite-preview",
-    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
     "gemini-flash-lite-latest",
-    "gemini-2.5-pro",
+    "gemini-3.1-flash-lite-preview",
 ]
 
 
@@ -31,7 +33,7 @@ def call_gemini_generate(
     system_instruction=None,
     response_mime_type=None,
     candidate_models=None,
-    timeout=14,
+    timeout=10,
 ):
     """
     Calls Google Gemini generateContent API across verified active models.
@@ -50,13 +52,17 @@ def call_gemini_generate(
     if system_instruction:
         payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
     if response_mime_type:
-        payload["generationConfig"] = {"responseMimeType": response_mime_type}
+        payload["generationConfig"] = {
+            "responseMimeType": response_mime_type,
+            "temperature": 0.2,
+            "maxOutputTokens": 700,
+        }
 
     last_err = "No response from Gemini models."
     for model_name in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
         try:
-            res = requests.post(url, headers=headers, json=payload, timeout=timeout)
+            res = _HTTP_SESSION.post(url, headers=headers, json=payload, timeout=timeout)
             if res.ok:
                 data = res.json()
                 candidates = data.get("candidates", [])
@@ -104,7 +110,7 @@ def _extract_json_object(raw_text: str):
     return None
 
 
-def _encode_bgr_for_vision(cv_bgr, max_dim=512, jpeg_quality=82):
+def _encode_bgr_for_vision(cv_bgr, max_dim=384, jpeg_quality=78):
     """Resizes and encodes an OpenCV BGR image to base64 JPEG for fast multimodal inference."""
     h, w = cv_bgr.shape[:2]
     if max(h, w) > max_dim:
@@ -121,14 +127,19 @@ def _encode_bgr_for_vision(cv_bgr, max_dim=512, jpeg_quality=82):
     return base64.b64encode(buf.tobytes()).decode("utf-8")
 
 
-def identify_plant_and_disease_with_vision(cv_bgr, crop_hint=None):
+def identify_plant_and_disease_with_vision(cv_bgr, crop_hint=None, status_out=None):
     """
     Independently identifies the uploaded leaf's plant species (Task 1) and
     evaluates foliar health / disease (Task 2) using multimodal vision.
 
     Returns a normalized dict on success, or None if Vision is unavailable/unconfigured.
     """
+    def _set_status(code):
+        if isinstance(status_out, dict):
+            status_out["reason"] = code
+
     if not os.getenv("GEMINI_API_KEY"):
+        _set_status("gemini_key_missing")
         return None
 
     img_b64 = _encode_bgr_for_vision(cv_bgr)
@@ -171,7 +182,7 @@ Respond ONLY with a valid JSON object matching this exact schema:
   "disease_name": "Specific disease name, Healthy <Plant>, or Disease not confidently detected",
   "disease_scientific_name": "Pathogen Latin name or N/A",
   "disease_confidence": 0.0,
-  "description": "Concise 2-sentence explanation grounded in visual features observed in this image.",
+  "description": "Concise 1-sentence summary of visual features in this image.",
   "observed_symptoms": ["Visual symptom 1", "Visual symptom 2"],
   "possible_causes": "Causal pathogen or environmental triggers",
   "cultural_management": ["Cultural step 1", "Cultural step 2"],
@@ -204,15 +215,17 @@ Respond ONLY with a valid JSON object matching this exact schema:
     reply, err = call_gemini_generate(
         contents,
         response_mime_type="application/json",
-        timeout=14,
+        timeout=10,
     )
     if not reply:
         print(f"[VisionIdentifier] Gemini unavailable: {err}")
+        _set_status("gemini_api_error")
         return None
 
     parsed = _extract_json_object(reply)
     if not parsed:
         print("[VisionIdentifier] Failed to parse JSON from Gemini Vision response.")
+        _set_status("gemini_parse_error")
         return None
 
     # Normalize numeric confidence scales (accept 0-1 or 0-100)
@@ -231,6 +244,7 @@ Respond ONLY with a valid JSON object matching this exact schema:
     parsed["is_blurry_or_unusable"] = bool(parsed.get("is_blurry_or_unusable", False))
     parsed["multiple_plants_detected"] = bool(parsed.get("multiple_plants_detected", False))
     parsed["is_healthy"] = bool(parsed.get("is_healthy", False))
+    _set_status("gemini_ok")
     return parsed
 
 

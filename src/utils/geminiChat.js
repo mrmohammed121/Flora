@@ -700,7 +700,9 @@ export async function diagnoseWithGeminiVision({
   imageBase64,
   imageMimeType = "image/jpeg",
   selectedCrop = "All",
-  language = "en"
+  language = "en",
+  // shortcut: fallback goes to the same backend that just failed, so cap at 15s; raise on always-on host
+  timeoutMs = 15000
 }) {
   if (!imageBase64) return null;
 
@@ -768,7 +770,7 @@ Follow these strict diagnostic rules:
   // Call secure backend /api/vision route directly without stale cross-session cache
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), PREDICTION_TIMEOUT_MS);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     const res = await fetch(`${API_BASE_URL}/api/vision`, {
       method: "POST",

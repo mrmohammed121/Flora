@@ -23,7 +23,7 @@ import { addScanToHistory } from './utils/scanStorage';
 import { Camera, Upload, Layers, Play, CheckCircle2, AlertTriangle, ShieldCheck, Printer, Copy, RotateCcw, Sparkles, FileDown, Calculator, Clock, ThumbsUp, ThumbsDown, Eye, RefreshCw, ArrowLeft, BookOpen } from 'lucide-react';
 import { useLanguage } from './context/LanguageContext';
 import { verifyDiagnosisWithGemini, diagnoseWithGeminiVision } from './utils/geminiChat';
-import { API_BASE_URL, PREDICTION_TIMEOUT_MS } from './config/api';
+import { API_BASE_URL, PREDICTION_TIMEOUT_MS, resolvePredictionBaseUrl } from './config/api';
 import { 
   getLocalizedSample, 
   getLocalizedDiseaseName, 
@@ -292,6 +292,7 @@ export default function App() {
   const [cameraFacingMode, setCameraFacingMode] = useState('environment'); // 'environment' | 'user'
   const [cameraError, setCameraError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [loadingElapsed, setLoadingElapsed] = useState(0);
   const [diagnosisData, setDiagnosisData] = useState(null);
   const [analysisError, setAnalysisError] = useState(null);
   const [activePresetKey, setActivePresetKey] = useState(null);
@@ -384,18 +385,32 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleHashCheck);
   }, []);
 
-  // Pre-warm Render backend on initial load so cold starts begin before image upload
+  // Pre-warm Render backend on load and keep it warm while this tab stays open (free tier sleeps after ~15 min idle, cold start ~85s)
   useEffect(() => {
-    const controller = new AbortController();
-    fetch(`${API_BASE_URL}/health`, { method: 'GET', signal: controller.signal }).catch(() => {});
-    return () => controller.abort();
+    const warm = () => fetch(`${API_BASE_URL}/health`, { method: 'GET' }).catch(() => {});
+    warm();
+    const id = setInterval(warm, 10 * 60 * 1000);
+    return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (!isLoading) {
+      setLoadingElapsed(0);
+      return;
+    }
+    const id = setInterval(() => setLoadingElapsed((s) => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [isLoading]);
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
   const fileInputRef = useRef(null);
   const resultsRef = useRef(null);
+  const uploadSeqRef = useRef(0);
+  const activeRequestIdRef = useRef(null);
+  const analyzeAbortRef = useRef(null);
+  const lastFileSignatureRef = useRef(null);
 
   const appT = {
     brandBadge: t('heroBadge'),
@@ -489,10 +504,10 @@ export default function App() {
     }
   }, [language, activePresetKey]);
 
-  // Client-side image compression for rapid transmission over rural 3G/4G networks
-  const compressImage = (file, maxWidth = 1024, maxHeight = 1024, quality = 0.82) => {
+  // Client-side image compression for rapid transmission (backend downscales to 512px)
+  const compressImage = (file, maxWidth = 640, maxHeight = 640, quality = 0.78) => {
     return new Promise((resolve) => {
-      if (!file.type.startsWith('image/') || file.size < 200 * 1024) {
+      if (!file.type.startsWith('image/') || file.size < 120 * 1024) {
         resolve(file);
         return;
       }
@@ -597,6 +612,18 @@ export default function App() {
     return () => stopCamera();
   }, [activeTab]);
 
+  const cancelPendingAnalysis = (reason) => {
+    if (analyzeAbortRef.current) {
+      analyzeAbortRef.current.abort();
+      analyzeAbortRef.current = null;
+    }
+    if (activeRequestIdRef.current) {
+      console.info(`[FloraScan State] Invalidated in-flight requestId=${activeRequestIdRef.current} (${reason})`);
+      activeRequestIdRef.current = null;
+    }
+    setIsLoading(false);
+  };
+
   // Capture Snapshot from Camera
   const captureSnapshot = () => {
     setActivePresetKey(null);
@@ -608,9 +635,25 @@ export default function App() {
     const ctx = canvas.getContext('2d');
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
+    cancelPendingAnalysis('camera_snapshot');
     canvas.toBlob((blob) => {
-      setSelectedFile(blob);
-      setPreviewUrl(URL.createObjectURL(blob));
+      if (!blob) return;
+      const snapFile = new File([blob], `camera-snapshot-${Date.now()}.jpg`, {
+        type: 'image/jpeg',
+        lastModified: Date.now()
+      });
+      uploadSeqRef.current += 1;
+      lastFileSignatureRef.current = `snapshot:${snapFile.size}:${snapFile.lastModified}`;
+      console.info('[FloraScan Upload]', {
+        uploadSeq: uploadSeqRef.current,
+        filename: snapFile.name,
+        mimeType: snapFile.type,
+        sizeBytes: snapFile.size,
+        changed: true,
+        source: 'camera'
+      });
+      setSelectedFile(snapFile);
+      setPreviewUrl(URL.createObjectURL(snapFile));
       setDiagnosisData(null);
       setAnalysisError(null);
       setGeminiVerification(null);
@@ -619,28 +662,51 @@ export default function App() {
       stopCamera();
       setActiveTab('upload');
       showToast(t('snapshotSuccess'));
+      handleAnalyze(snapFile);
     }, 'image/jpeg', 0.88);
   };
 
-  // Handle Drag & Drop / Upload File with network-optimized compression
+  // Handle Drag & Drop / Upload File and immediately trigger analysis
   const handleFile = async (file) => {
+    cancelPendingAnalysis('new_file_selected');
     setActivePresetKey(null);
     setAnalysisError(null);
-    if (!file.type.startsWith('image/')) {
-      alert(t('invalidImageAlert'));
-      return;
-    }
-    const optimized = await compressImage(file);
-    setSelectedFile(optimized);
-    setPreviewUrl(URL.createObjectURL(optimized));
     setDiagnosisData(null);
     setGeminiVerification(null);
     setFieldFeedback(null);
     setSelectedCrop('All');
+
+    if (!file.type.startsWith('image/')) {
+      alert(t('invalidImageAlert'));
+      return;
+    }
+
+    const seq = ++uploadSeqRef.current;
+    const signature = `${file.name}:${file.size}:${file.lastModified}`;
+    const changed = signature !== lastFileSignatureRef.current;
+    lastFileSignatureRef.current = signature;
+
+    const optimized = await compressImage(file);
+    if (seq !== uploadSeqRef.current) return;
+
+    console.info('[FloraScan Upload]', {
+      uploadSeq: seq,
+      filename: file.name,
+      mimeType: optimized.type || file.type,
+      originalSizeBytes: file.size,
+      uploadSizeBytes: optimized.size,
+      changed,
+      source: 'file_input'
+    });
+    setSelectedFile(optimized);
+    setPreviewUrl(URL.createObjectURL(optimized));
+    handleAnalyze(optimized);
   };
 
   // Load Authentic Photographic Sample Preset
   const handlePresetSelect = async (presetKey) => {
+    cancelPendingAnalysis('preset_selected');
+    lastFileSignatureRef.current = `preset:${presetKey}`;
     setActivePresetKey(presetKey);
     const presetMap = {
       Early_Blight: '/images/diseases/early-blight.jpg',
@@ -766,13 +832,31 @@ export default function App() {
     });
   };
 
+  const handleClearScan = () => {
+    cancelPendingAnalysis('user_cleared');
+    lastFileSignatureRef.current = null;
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    setSelectedFile(null);
+    setPreviewUrl('');
+    setDiagnosisData(null);
+    setAnalysisError(null);
+    setActivePresetKey(null);
+    setGeminiVerification(null);
+    setFieldFeedback(null);
+    setSelectedCrop('All');
+  };
+
   // Run AI Analysis with Low Latency Routing & High-Speed Profiling
-  const handleAnalyze = async () => {
-    if (!selectedFile) return;
+  const handleAnalyze = async (fileOverride = null) => {
+    const targetFile = fileOverride instanceof Blob ? fileOverride : selectedFile;
+    if (!targetFile) return;
+
+    cancelPendingAnalysis('new_analyze_clicked');
+    const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    activeRequestIdRef.current = requestId;
 
     const tStart = performance.now();
     console.time('FloraScan: End-to-End Analysis Pipeline');
-    console.time('FloraScan: Client Image Compression');
 
     setIsLoading(true);
     setDiagnosisData(null);
@@ -789,30 +873,98 @@ export default function App() {
       }, 100);
     }
 
-    // Prepare multipart form data with image file
+    const activeApiBase = await resolvePredictionBaseUrl();
+    if (activeRequestIdRef.current !== requestId) return;
+
+    console.info('[FloraScan Analyze] Starting request', {
+      requestId,
+      uploadSeq: uploadSeqRef.current,
+      filename: targetFile.name || 'leaf.jpg',
+      mimeType: targetFile.type || 'image/jpeg',
+      sizeBytes: targetFile.size,
+      endpoint: `${activeApiBase}/predict`,
+      selectedCrop
+    });
+
+    // Prepare multipart form data with actual image file and unique request_id
     const formData = new FormData();
-    formData.append('file', selectedFile, 'leaf.jpg');
+    formData.append('file', targetFile, targetFile.name || 'leaf.jpg');
+    formData.append('request_id', requestId);
     if (selectedCrop && selectedCrop !== 'All') {
       formData.append('crop', selectedCrop);
     }
 
+    const controller = new AbortController();
+    analyzeAbortRef.current = controller;
+    const timeoutId = setTimeout(() => controller.abort(), PREDICTION_TIMEOUT_MS);
+
+    let lastHttpStatus = null;
     try {
       console.time('FloraScan: Backend API /predict');
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), PREDICTION_TIMEOUT_MS);
-
-      const res = await fetch(`${API_BASE_URL}/predict`, {
-        method: 'POST',
-        body: formData,
-        signal: controller.signal
-      });
+      let res;
+      try {
+        res = await fetch(`${activeApiBase}/predict`, {
+          method: 'POST',
+          body: formData,
+          signal: controller.signal
+        });
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && !controller.signal.aborted) {
+          await new Promise((r) => setTimeout(r, 3000));
+          if (activeRequestIdRef.current !== requestId || controller.signal.aborted) return;
+          res = await fetch(`${activeApiBase}/predict`, {
+            method: 'POST',
+            body: formData,
+            signal: controller.signal
+          });
+        }
+      } catch (firstNetErr) {
+        if (!controller.signal.aborted && activeRequestIdRef.current === requestId && firstNetErr instanceof TypeError) {
+          await new Promise((r) => setTimeout(r, 2500));
+          if (activeRequestIdRef.current !== requestId || controller.signal.aborted) return;
+          res = await fetch(`${activeApiBase}/predict`, {
+            method: 'POST',
+            body: formData,
+            signal: controller.signal
+          });
+        } else {
+          throw firstNetErr;
+        }
+      }
       clearTimeout(timeoutId);
       console.timeEnd('FloraScan: Backend API /predict');
+      lastHttpStatus = res.status;
+
+      if (controller.signal.aborted || activeRequestIdRef.current !== requestId) {
+        console.info(`[FloraScan Analyze] Discarded stale response for requestId=${requestId}`);
+        return;
+      }
 
       if (res.ok) {
         const data = await res.json();
+        if (controller.signal.aborted || activeRequestIdRef.current !== requestId) {
+          console.info(`[FloraScan Analyze] Discarded stale JSON response for requestId=${requestId}`);
+          return;
+        }
+        if (!data || typeof data !== 'object' || data.status === 'error' || (!data.disease && !data.prediction)) {
+          throw new Error(data?.error || 'Prediction failed. Incomplete diagnostic payload from server.');
+        }
+
         const tTotal = (performance.now() - tStart).toFixed(1);
         console.timeEnd('FloraScan: End-to-End Analysis Pipeline');
+        console.info('[FloraScan Analyze Result]', {
+          requestId,
+          backendRequestId: data.request_id,
+          imageSha256: data.debug_trace?.image_sha256,
+          changedFromPrev: data.debug_trace?.changed_from_previous,
+          plant: data.crop,
+          disease: data.disease,
+          confidence: data.confidence,
+          visionStatus: data.vision_status,
+          status: data.status
+        });
+        if (data.vision_status && data.vision_status !== 'gemini_ok') {
+          console.warn(`[FloraScan Vision Notice] status=${data.vision_status}; closed-set 17-class CNN fallback was used.`);
+        }
 
         if (data.status === 'insufficient_quality') {
           showToast(t('toastQualityInsufficient'));
@@ -839,19 +991,36 @@ export default function App() {
         throw new Error(errJson.error || `Server responded with status ${res.status}`);
       }
     } catch (err) {
+      clearTimeout(timeoutId);
+      if (err.name === 'AbortError' && activeRequestIdRef.current !== requestId) {
+        console.info(`[FloraScan Analyze] Request aborted due to newer upload (${requestId})`);
+        return;
+      }
       console.warn("FloraScan API request failed:", err);
+      // Do not stack a second wait on the same host if /predict timed out or failed network fetch.
+      const skipSameHostFallback =
+        err.name === 'AbortError' ||
+        err instanceof TypeError ||
+        /failed to fetch|network|timeout/i.test(err.message || '');
 
-      // Fast fallback to Gemini Vision if configured
+      // Fast fallback to /api/vision only when /predict returned a fast HTTP error response
       try {
+        if (skipSameHostFallback) throw new Error('skipped: same host timed out or unreachable');
         console.time('FloraScan: Gemini Vision Fallback Query');
-        const base64Data = await fileToBase64(selectedFile);
+        const compressed = await compressImageForAnalysis(targetFile, 640, 0.78);
+        const base64Data = await fileToBase64(compressed);
         const geminiResult = await diagnoseWithGeminiVision({
           imageBase64: base64Data,
-          imageMimeType: 'image/jpeg',
+          imageMimeType: targetFile.type || 'image/jpeg',
           selectedCrop,
           language
         });
         console.timeEnd('FloraScan: Gemini Vision Fallback Query');
+
+        if (activeRequestIdRef.current !== requestId) {
+          console.info(`[FloraScan Analyze] Discarded stale Gemini fallback result (${requestId})`);
+          return;
+        }
 
         if (geminiResult) {
           const tTotal = (performance.now() - tStart).toFixed(1);
@@ -870,16 +1039,24 @@ export default function App() {
         console.warn("Direct Gemini Vision fallback also unavailable:", geminiErr);
       }
 
-      // If backend fails and Gemini fallback is unavailable, show clear error state (DO NOT FAKE PREDICTIONS)
-      const tTotal = (performance.now() - tStart).toFixed(1);
+      if (activeRequestIdRef.current !== requestId) return;
+
+      // Never fall back silently to "Awaiting Leaf Specimen" — show an actionable error message.
       console.timeEnd('FloraScan: End-to-End Analysis Pipeline');
       setIsLoading(false);
-      setAnalysisError(
-        `Unable to reach the FloraScan AI Inference API at ${API_BASE_URL}. ` +
-        `Please ensure the Flask backend server is running ("python plant_disease_system/app.py"). ` +
-        `Details: ${err.message || 'Connection refused / server offline'}`
-      );
-      showToast('⚠️ Backend server offline');
+      const rawMsg = err.message || '';
+      let friendlyError;
+      if (lastHttpStatus === 503 || /initializing|not ready/i.test(rawMsg)) {
+        friendlyError = 'The AI model is still initializing. Please try again.';
+      } else if (lastHttpStatus === 400 || /invalid image|could not decode|empty/i.test(rawMsg)) {
+        friendlyError = 'The uploaded image could not be processed. Please upload a valid JPG, PNG, or WebP leaf photo.';
+      } else if (skipSameHostFallback || err.name === 'AbortError' || /failed to fetch|network/i.test(rawMsg)) {
+        friendlyError = `Unable to connect to the prediction server (${activeApiBase}). Please retry in a few seconds if the cloud server is waking up.`;
+      } else {
+        friendlyError = `Prediction failed. Please try another image. (${rawMsg || `HTTP ${lastHttpStatus || 'error'}`})`;
+      }
+      setAnalysisError(friendlyError);
+      showToast('⚠️ Prediction failed');
       if (window.innerWidth < 1024) {
         const el = document.getElementById('diagnosticResultsSection');
         if (el) el.scrollIntoView({ behavior: 'smooth' });
@@ -1299,16 +1476,7 @@ export default function App() {
                     )}
                     <button
                       type="button"
-                      onClick={() => {
-                        setSelectedFile(null);
-                        setPreviewUrl('');
-                        setDiagnosisData(null);
-                        setAnalysisError(null);
-                        setActivePresetKey(null);
-                        setGeminiVerification(null);
-                        setFieldFeedback(null);
-                        setSelectedCrop('All');
-                      }}
+                      onClick={handleClearScan}
                       className="min-h-[30px] px-2 flex items-center text-rose-500 dark:text-rose-400 hover:underline active:scale-95 font-semibold cursor-pointer text-xs"
                     >
                       {appT.clearBtn}
@@ -1362,7 +1530,7 @@ export default function App() {
               type="button"
               id="analyzeBtn"
               disabled={!selectedFile || isLoading}
-              onClick={handleAnalyze}
+              onClick={() => handleAnalyze()}
               className={`w-full min-h-[52px] py-3.5 px-6 rounded-2xl font-extrabold text-sm sm:text-base flex items-center justify-center gap-2.5 transition-all active:scale-95 ${
                 selectedFile && !isLoading
                   ? 'bg-emerald-700 hover:bg-emerald-600 text-white shadow-xl shadow-emerald-700/25 cursor-pointer hover:-translate-y-0.5'
@@ -1412,6 +1580,17 @@ export default function App() {
 
                 {diagnosisData && (
                   <>
+                    {/* Start Another Scan without page refresh */}
+                    <button
+                      type="button"
+                      onClick={handleClearScan}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-xs font-bold text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700/60 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-xs"
+                      title="Clear current report and scan another leaf"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>New Scan</span>
+                    </button>
+
                     {/* Gemini Multimodal Vision Cross-Verification Button */}
                     <button
                       type="button"
@@ -1486,7 +1665,7 @@ export default function App() {
                 <div className="flex items-center gap-3 pt-1 flex-wrap">
                   <button
                     type="button"
-                    onClick={handleAnalyze}
+                    onClick={() => handleAnalyze()}
                     className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-md active:scale-95 transition-all cursor-pointer flex items-center gap-1.5"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -1579,6 +1758,18 @@ export default function App() {
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {t('loadingEvaluatingHSV')}
                   </p>
+                  {loadingElapsed >= 20 && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400 font-semibold">
+                      {t('loadingServerHint')}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => cancelPendingAnalysis('user_cancelled')}
+                    className="min-h-[36px] px-3 mt-2 text-xs font-semibold text-rose-500 hover:underline active:scale-95 cursor-pointer"
+                  >
+                    {t('loadingCancel')} ({loadingElapsed}s)
+                  </button>
                 </div>
               </div>
             )}
@@ -1842,23 +2033,22 @@ export default function App() {
                 </div>
 
                 {/* Disease Description */}
-                {diagnosisData.description && (
-                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                      <span>📖</span> Disease Description
-                    </h4>
-                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
-                      {diagnosisData.description}
-                    </p>
-                  </div>
-                )}
+                {/* Disease Description */}
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <span>📖</span> Disease Description
+                  </h4>
+                  <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
+                    {diagnosisData.description || 'Information unavailable'}
+                  </p>
+                </div>
 
                 {/* Visual Symptoms Observed */}
-                {diagnosisData.symptoms && diagnosisData.symptoms.length > 0 && (
-                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                      <span>🔍</span> {t('visualSymptomsTitle') || 'Visible Symptoms'}
-                    </h4>
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <span>🔍</span> {t('visualSymptomsTitle') || 'Visible Symptoms'}
+                  </h4>
+                  {Array.isArray(diagnosisData.symptoms) && diagnosisData.symptoms.length > 0 ? (
                     <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-slate-300">
                       {diagnosisData.symptoms.map((symp, sIdx) => (
                         <li key={sIdx} className="flex items-start gap-1.5">
@@ -1867,46 +2057,44 @@ export default function App() {
                         </li>
                       ))}
                     </ul>
-                  </div>
-                )}
+                  ) : (
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">Information unavailable</p>
+                  )}
+                </div>
 
                 {/* Possible Causes & Etiology */}
-                {diagnosisData.causes && (
-                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                      <span>🔬</span> Possible Causes & Pathogen
-                    </h4>
-                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
-                      {diagnosisData.causes}
-                    </p>
-                  </div>
-                )}
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <span>🔬</span> Possible Causes & Pathogen
+                  </h4>
+                  <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
+                    {diagnosisData.causes || 'Information unavailable'}
+                  </p>
+                </div>
 
                 {/* Prevention Methods & Cultural Practices */}
-                {(diagnosisData.prevention || diagnosisData.cultural_management) && (
-                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                      <span>🛡️</span> Prevention & Cultural Management
-                    </h4>
-                    {Array.isArray(diagnosisData.prevention) && diagnosisData.prevention.length > 0 ? (
-                      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-slate-300">
-                        {diagnosisData.prevention.map((prev, pIdx) => (
-                          <li key={pIdx} className="flex items-start gap-1.5">
-                            <span className="text-blue-500 font-bold">•</span>
-                            <span>{prev}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
-                        {diagnosisData.cultural_remedy || (Array.isArray(diagnosisData.cultural_management) ? diagnosisData.cultural_management.join('; ') : diagnosisData.cultural_management)}
-                      </p>
-                    )}
-                  </div>
-                )}
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <span>🛡️</span> Prevention & Cultural Management
+                  </h4>
+                  {Array.isArray(diagnosisData.prevention) && diagnosisData.prevention.length > 0 ? (
+                    <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-slate-300">
+                      {diagnosisData.prevention.map((prev, pIdx) => (
+                        <li key={pIdx} className="flex items-start gap-1.5">
+                          <span className="text-blue-500 font-bold">•</span>
+                          <span>{prev}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
+                      {diagnosisData.cultural_remedy || (Array.isArray(diagnosisData.cultural_management) && diagnosisData.cultural_management.length > 0 ? diagnosisData.cultural_management.join('; ') : 'Information unavailable')}
+                    </p>
+                  )}
+                </div>
 
                 {/* Chemical Fungicides & Dilution Rates Table (Safety Gated) */}
-                {diagnosisData.chemical_treatments_allowed !== false && diagnosisData.status !== 'Healthy' && diagnosisData.confidence >= 50 && diagnosisData.active_ingredients?.length > 0 ? (
+                {diagnosisData.chemical_treatments_allowed !== false && diagnosisData.status !== 'Healthy' && diagnosisData.confidence >= 50 && (diagnosisData.active_ingredients?.length > 0 || diagnosisData.chemical_remedies?.length > 0) ? (
                   <div className="space-y-3">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {t('treatmentChemical')}
@@ -1925,7 +2113,7 @@ export default function App() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200 dark:divide-slate-800/80 bg-white dark:bg-slate-900/60">
-                          {diagnosisData.active_ingredients?.map((chem, idx) => (
+                          {(diagnosisData.active_ingredients?.length ? diagnosisData.active_ingredients : diagnosisData.chemical_remedies)?.map((chem, idx) => (
                             <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-850/50">
                               <td className="p-3">
                                 <strong className="text-slate-900 dark:text-white block font-bold">{chem.name}</strong>
@@ -1978,7 +2166,7 @@ export default function App() {
                       <span>{t('chemicalSuppressedTitle')}</span>
                     </div>
                     <p className="leading-relaxed">
-                      {diagnosisData.chemical_notice || t('chemicalSuppressedNotice')}
+                      {diagnosisData.chemical_notice || 'Specific chemical treatment requires verification with a qualified agricultural expert and local product-label guidance.'}
                     </p>
                   </div>
                 )}
@@ -2006,11 +2194,11 @@ export default function App() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs sm:text-sm">
                     <strong className="text-emerald-700 dark:text-emerald-400 block font-bold">🌱 {t('treatmentOrganic')}</strong>
-                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed">{diagnosisData.organic_remedy || t('defaultOrganicRemedy')}</p>
+                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed">{diagnosisData.organic_remedy || 'Information unavailable'}</p>
                   </div>
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs sm:text-sm">
                     <strong className="text-blue-700 dark:text-blue-400 block font-bold">🚜 {t('culturalSanitation')}</strong>
-                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed">{diagnosisData.cultural_remedy || t('defaultCulturalRemedy')}</p>
+                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed">{diagnosisData.cultural_remedy || 'Information unavailable'}</p>
                   </div>
                 </div>
 

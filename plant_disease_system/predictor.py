@@ -16,6 +16,7 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 
+import hashlib
 import time
 import cv2
 import torch
@@ -118,6 +119,7 @@ class FloraScanPredictor:
         self.model = None
         self.class_names = []
         self.metadata = {}
+        self._last_image_hash = None
         self.load_engine()
 
     def load_engine(self):
@@ -561,24 +563,76 @@ class FloraScanPredictor:
         crop: str = None,
         clarification_answer: str = None,
         skip_vision: bool = False,
+        request_id: str = None,
+        filename: str = None,
     ) -> dict:
-        """
-        Executes Independent Two-Task Diagnostic Inference:
-        1. Validates & decodes uploaded image bytes independently.
-        2. Evaluates image quality (rejects unreadable/severely blurry images).
-        3. Runs MobileNetV3-Small forward pass + OpenCV leaf validation.
-        4. Runs Multimodal Vision Botanical Identification (Task 1: species, Task 2: disease/healthy)
-           when available and not bypassed.
-        5. Computes OpenCV HSV lesion & severity metrics from the uploaded image.
-        6. Synthesizes dynamic response and confidence-gated recommendations.
-        """
+        """Executes end-to-end two-tier botanical & pathological inference."""
+        req_id = request_id or f"req_{int(time.time() * 1000)}"
+        orig_filename = filename or "uploaded_image"
+        image_sha256 = hashlib.sha256(image_bytes).hexdigest()[:16] if image_bytes else "empty"
+        changed_from_prev = image_sha256 != self._last_image_hash
+        self._last_image_hash = image_sha256
+
         if not self.is_ready():
             self.load_engine()
             if not self.is_ready():
                 return {
                     "error": "Model engine is not ready. Verify models/florascan_model.pth exists.",
                     "status": "error",
+                    "request_id": req_id,
                 }
+
+        model_version = self.metadata.get("model_version", MODEL_VERSION)
+        print(
+            f"[FloraScan AI] request_id={req_id} file={orig_filename!r} "
+            f"size_bytes={len(image_bytes)} sha256={image_sha256} "
+            f"changed_from_prev={changed_from_prev} crop_hint={crop!r}",
+            flush=True,
+        )
+
+        debug_trace = {
+            "request_id": req_id,
+            "filename": orig_filename,
+            "image_size_bytes": len(image_bytes),
+            "image_sha256": image_sha256,
+            "changed_from_previous": changed_from_prev,
+            "model_version": model_version,
+            "model_loaded": self.is_ready(),
+        }
+        vision_status = {"reason": "not_run"}
+
+        result = self._predict_core(
+            image_bytes=image_bytes,
+            crop=crop,
+            clarification_answer=clarification_answer,
+            skip_vision=skip_vision,
+            req_id=req_id,
+            debug_trace=debug_trace,
+            vision_status=vision_status,
+        )
+        result["request_id"] = req_id
+        result["vision_status"] = vision_status.get("reason", "unknown")
+        result["vision_available"] = bool(debug_trace.get("vision_used", False))
+        result["debug_trace"] = debug_trace
+        print(
+            f"[FloraScan AI] COMPLETE request_id={req_id} "
+            f"plant={result.get('crop')!r} disease={result.get('disease')!r} "
+            f"conf={result.get('confidence_percent', result.get('confidence'))}% "
+            f"vision={vision_status.get('reason')} status={result.get('status')}",
+            flush=True,
+        )
+        return result
+
+    def _predict_core(
+        self,
+        image_bytes: bytes,
+        crop: str,
+        clarification_answer: str,
+        skip_vision: bool,
+        req_id: str,
+        debug_trace: dict,
+        vision_status: dict,
+    ) -> dict:
 
         t_overall_start = time.perf_counter()
 
@@ -596,9 +650,17 @@ class FloraScanPredictor:
         leaf_check = preprocessed["leaf_check"]
         timing_breakdown = preprocessed.get("timing_breakdown", {})
         tensor = preprocessed["tensor"].to(self.device)
+        img_h, img_w = cv_bgr.shape[:2]
+        debug_trace["image_dimensions"] = f"{img_w}x{img_h}"
+        debug_trace["tensor_shape"] = list(tensor.shape)
+        debug_trace["tensor_stats"] = {
+            "mean": round(float(tensor.mean().item()), 4),
+            "std": round(float(tensor.std().item()), 4),
+        }
 
         # Severe quality rejection: Unusable blurry or completely black/white image
         if not quality["is_valid"] and quality["score"] < 0.25 and quality.get("laplacian_variance", 0) < 20.0:
+            vision_status["reason"] = "rejected_quality"
             return self._build_quality_rejection(quality)
 
         # 2. Local Neural Network Forward Pass
@@ -643,10 +705,28 @@ class FloraScanPredictor:
                 "confidence_percent": round(conf * 100, 2),
             })
 
+        debug_trace["cnn_top3"] = [
+            {"class": p["class_key"], "conf_pct": p["confidence_percent"]}
+            for p in top_predictions[:3]
+        ]
+        print(
+            f"[FloraScan AI] CNN request_id={req_id} dims={img_w}x{img_h} "
+            f"tensor_mean={debug_trace['tensor_stats']['mean']} top3={debug_trace['cnn_top3']}",
+            flush=True,
+        )
+
         # 4. Multimodal Vision Botanical Identification (Task 1 & Task 2)
         vision = None
-        if not skip_vision and not clarification_answer:
-            vision = identify_plant_and_disease_with_vision(cv_bgr, crop_hint=crop)
+        if skip_vision:
+            vision_status["reason"] = "skipped"
+        elif clarification_answer:
+            vision_status["reason"] = "clarification_override"
+        else:
+            vision = identify_plant_and_disease_with_vision(
+                cv_bgr, crop_hint=crop, status_out=vision_status
+            )
+        debug_trace["vision_used"] = vision is not None
+        debug_trace["vision_status"] = vision_status.get("reason", "unknown")
 
         # 5. Vision-led Routing (Handles all species: Rose, Tomato, Mango, Neem, Healthy, Non-leaf)
         if vision is not None:
@@ -892,10 +972,18 @@ class FloraScanPredictor:
         host_meta = BOTANICAL_HOSTS.get(selected_host, {})
         host_marginal = host_probs.get(selected_host, final_confidence)
         severity_val = "None" if is_healthy_pred else (lesion_metrics["severity"] if lesion_metrics["severity"] != "None" else "Mild")
+        is_uncertain_offline = (recs["status_code"] == "uncertain" and not user_override)
+        display_disease = "Unable to identify confidently" if is_uncertain_offline else recs["disease"]
+        safety_msg = recs.get("safety_message", "")
+        if vision is None and vision_status.get("reason") not in ("skipped", "clarification_override"):
+            safety_msg = (
+                f"{safety_msg} (Note: Multimodal botanical vision unavailable [{vision_status.get('reason')}]; "
+                f"offline 17-class CNN only supports Apple, Citrus, Bell Pepper, Potato, Tomato, and Rose.)"
+            ).strip()
 
         return {
-            "prediction": recs["disease"],
-            "disease": recs["disease"],
+            "prediction": display_disease,
+            "disease": display_disease,
             "crop": selected_host if not is_ood else "Unrecognized",
             "class_key": primary_class_key,
             "raw_class": primary_class_key,
@@ -934,7 +1022,7 @@ class FloraScanPredictor:
             "tank_mix": recs.get("tank_mix", "N/A"),
             "ornamental_care": recs.get("ornamental_care", {}),
             "orchard_care": recs.get("orchard_care", {}),
-            "safety_message": recs.get("safety_message", ""),
+            "safety_message": safety_msg,
             "clarification": recs.get("clarification", {"needed": False}),
             "top_hosts": top_hosts[:3],
             "top_predictions": top_predictions[:5],
