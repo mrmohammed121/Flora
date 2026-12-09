@@ -11,10 +11,23 @@ Core Capabilities:
 """
 
 import os
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
 import time
 import cv2
 import torch
 import numpy as np
+
+# Restrict CPU thread pools to avoid OpenMP/pthread contention on low-core containers
+cv2.setNumThreads(0)
+torch.set_num_threads(1)
+try:
+    torch.set_num_interop_threads(1)
+except RuntimeError:
+    pass
 
 from model import load_checkpoint, MODEL_VERSION
 from image_preprocessing import preprocess_image_bytes, calculate_lesion_metrics

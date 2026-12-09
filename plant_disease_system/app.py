@@ -17,6 +17,10 @@ Provides REST endpoints:
 """
 
 import os
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 import json
 import re
 import base64
@@ -112,7 +116,7 @@ def add_cors_headers(response):
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
     return response
 
-predictor = get_predictor()
+# Predictor is loaded lazily inside each worker process (prevents PyTorch/OpenMP fork deadlock in Gunicorn)
 
 
 @app.route("/")
@@ -589,21 +593,23 @@ def remove_scan_record(scan_id):
 @app.route("/health", methods=["GET"])
 @app.route("/api/health", methods=["GET"])
 def health():
-    ready = predictor.is_ready()
+    pred = get_predictor()
+    ready = pred.is_ready()
     return jsonify({
         "status": "ready" if ready else "initializing",
-        "device": str(predictor.device),
-        "classes_count": len(predictor.class_names),
-        "classes": predictor.class_names,
+        "device": str(pred.device),
+        "classes_count": len(pred.class_names),
+        "classes": pred.class_names,
         "supported_hosts": [h for h in BOTANICAL_HOSTS if h != "Background"],
-        "model_version": predictor.metadata.get("model_version", "FloraScan-MobileNetV3-v1.0")
+        "model_version": pred.metadata.get("model_version", "FloraScan-MobileNetV3-v1.0")
     })
 
 
 @app.route("/api/crops", methods=["GET"])
 def get_crops():
+    pred = get_predictor()
     crops = set()
-    for c in predictor.class_names:
+    for c in pred.class_names:
         if "___" in c:
             host = c.split("___")[0]
             if host != "Background":
@@ -674,7 +680,7 @@ def predict():
             return jsonify({"error": "Uploaded image file is empty.", "status": "error"}), 400
 
         # Execute 2-tier hierarchical inference pipeline
-        result = predictor.predict(img_bytes, crop=crop, clarification_answer=clarification_answer)
+        result = get_predictor().predict(img_bytes, crop=crop, clarification_answer=clarification_answer)
 
         if "error" in result and result.get("status") == "error":
             code = 400 if "Invalid image upload" in result.get("error", "") else 500
@@ -1030,7 +1036,7 @@ def api_vision():
     except Exception as e:
         return jsonify({"success": False, "error": f"Invalid base64 image: {e}"}), 400
 
-    result = predictor.predict(img_bytes, crop=selected_crop)
+    result = get_predictor().predict(img_bytes, crop=selected_crop)
     if "error" in result and result.get("status") == "error":
         return jsonify({"success": False, "error": result["error"]}), 400
 

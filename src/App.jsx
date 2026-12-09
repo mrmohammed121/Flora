@@ -384,6 +384,13 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleHashCheck);
   }, []);
 
+  // Pre-warm Render backend on initial load so cold starts begin before image upload
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${API_BASE_URL}/health`, { method: 'GET', signal: controller.signal }).catch(() => {});
+    return () => controller.abort();
+  }, []);
+
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
