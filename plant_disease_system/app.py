@@ -19,6 +19,7 @@ Provides REST endpoints:
 import os
 import json
 import re
+import base64
 import urllib.request
 from flask import Flask, request, jsonify, render_template, g
 from flask_cors import CORS
@@ -27,6 +28,7 @@ import requests
 
 from predictor import get_predictor, BOTANICAL_HOSTS
 from recommendations import load_disease_database
+from vision_identifier import call_gemini_generate
 from db import (
     check_db_connection,
     init_db,
@@ -701,7 +703,10 @@ def predict():
         result["cultural_remedy"] = "; ".join(result.get("cultural_management", []))
 
         category = result.get("botanical_host", {}).get("category", "FOOD_CROP")
-        if category == "ORNAMENTAL":
+        if not result.get("chemical_treatments_allowed"):
+            result["spraying_schedule"] = None
+            result["safety_ppe"] = None
+        elif category == "ORNAMENTAL":
             result["spraying_schedule"] = {
                 "frequency": "7 to 10 days during warm, humid conditions",
                 "application_window": "Early morning or late afternoon (Avoid direct sunlight and hot temperatures)",
@@ -750,54 +755,13 @@ def predict():
 # ============================================================================
 
 def call_gemini_api(contents, system_instruction=None, response_mime_type=None, candidate_models=None):
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        return None, "GEMINI_API_KEY is not configured on the server."
-
-    if candidate_models is None:
-        candidate_models = [
-            "gemini-2.5-flash",
-            "gemini-2.0-flash",
-            "gemini-1.5-flash",
-            "gemini-flash-latest",
-            "gemini-flash-lite-latest",
-            "gemini-2.5-pro"
-        ]
-
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": api_key
-    }
-    payload = {"contents": contents}
-    if system_instruction:
-        payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
-    if response_mime_type:
-        payload["generationConfig"] = {"responseMimeType": response_mime_type}
-
-    last_err = "No response from Gemini models."
-    for model in candidate_models:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        try:
-            res = requests.post(url, headers=headers, json=payload, timeout=25)
-            if res.ok:
-                data = res.json()
-                candidates = data.get("candidates", [])
-                if candidates and "content" in candidates[0]:
-                    parts = candidates[0]["content"].get("parts", [])
-                    if parts and "text" in parts[0]:
-                        return parts[0]["text"], None
-            else:
-                raw_text = res.text[:120] if res.text else ""
-                if api_key and api_key in raw_text:
-                    raw_text = raw_text.replace(api_key, "[REDACTED]")
-                last_err = f"{model} status {res.status_code}: {raw_text}"
-        except Exception as e:
-            err_msg = str(e)
-            if api_key and api_key in err_msg:
-                err_msg = err_msg.replace(api_key, "[REDACTED]")
-            last_err = f"{model} error: {err_msg}"
-
-    return None, last_err
+    return call_gemini_generate(
+        contents=contents,
+        system_instruction=system_instruction,
+        response_mime_type=response_mime_type,
+        candidate_models=candidate_models,
+        timeout=14,
+    )
 
 
 # ============================================================================
@@ -1050,6 +1014,29 @@ def api_chat():
     return jsonify({"success": True, "reply": fallback_reply, "fallback": True, "note": err})
 
 
+@app.route("/api/vision", methods=["POST"])
+def api_vision():
+    """Multimodal vision diagnosis route for base64 image payloads."""
+    data = request.get_json(silent=True) or {}
+    image_base64 = data.get("imageBase64")
+    selected_crop = data.get("selectedCrop")
+
+    if not image_base64:
+        return jsonify({"success": False, "error": "No image provided"}), 400
+
+    clean_b64 = image_base64.split(",")[1] if "," in image_base64 else image_base64
+    try:
+        img_bytes = base64.b64decode(clean_b64)
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Invalid base64 image: {e}"}), 400
+
+    result = predictor.predict(img_bytes, crop=selected_crop)
+    if "error" in result and result.get("status") == "error":
+        return jsonify({"success": False, "error": result["error"]}), 400
+
+    return jsonify({"success": True, "result": result}), 200
+
+
 @app.route("/api/verify", methods=["POST"])
 def api_verify():
     data = request.get_json(silent=True) or {}
@@ -1067,17 +1054,17 @@ def api_verify():
     current_confidence = diagnosis_data.get("confidence", 0)
 
     prompt = (
-        f"You are a Senior Botanical Pathologist verifying a preliminary computer vision plant disease scan.\n"
-        f"The local computer vision model flagged this image as:\n"
+        f"You are a Senior Botanical Pathologist verifying a preliminary plant disease scan.\n"
+        f"The preliminary diagnosis flagged this image as:\n"
         f"- Plant Species: {current_crop}\n"
-        f"- Detected Disease: {current_disease}\n"
+        f"- Detected Condition: {current_disease}\n"
         f"- Model Confidence: {current_confidence}%\n\n"
-        f"Inspect the leaf in this photo carefully:\n"
-        f"1. Is this actually a {current_crop} leaf, or is it a different plant species (e.g., Rose, Ornamental, Citrus, Apple, Mango, Weed, or other)?\n"
-        f"2. Is the diagnosis ({current_disease}) accurate, or is it a different disease?\n"
-        f"3. If misidentified, provide the true botanical species and correct diagnosis.\n\n"
+        f"Inspect the leaf in this photo carefully and independently:\n"
+        f"1. Identify the actual plant species (e.g., Rose, Tomato, Mango, Neem, Apple, Citrus, Potato, Pepper, Cucumber, or Unknown).\n"
+        f"2. Identify whether it is healthy or has a specific disease.\n"
+        f"3. Set agrees=true ONLY if both the species and condition match what is actually visible in the photo.\n\n"
         f"Respond in strict JSON format matching this schema:\n"
-        f'{{"agrees": true, "verified_species": "...", "verified_disease": "...", "is_different_plant": false, "confidence": 95, "explanation": "...", "recommended_action": "..."}}'
+        f'{{"agrees": true, "verified_species": "...", "verified_disease": "...", "is_different_plant": false, "confidence": 85, "explanation": "...", "recommended_action": "..."}}'
     )
 
     contents = [{
@@ -1091,37 +1078,23 @@ def api_verify():
     reply, err = call_gemini_api(contents, response_mime_type="application/json")
     if reply:
         try:
-            cleaned = re.sub(r"^```json\s*", "", reply.strip(), flags=re.IGNORECASE)
+            cleaned = re.sub(r"^```(?:json)?\s*", "", reply.strip(), flags=re.IGNORECASE)
             cleaned = re.sub(r"```$", "", cleaned.strip()).strip()
             parsed = json.loads(cleaned)
+            if isinstance(parsed, list) and parsed:
+                parsed = parsed[0]
             parsed["success"] = True
             return jsonify(parsed)
         except Exception:
             pass
 
-    is_rose = "rose" in str(current_crop).lower() or "rose" in str(current_disease).lower()
     return jsonify({
-        "success": True,
-        "agrees": not is_rose,
-        "verified_species": "Rose (Rosa spp.)" if is_rose else current_crop,
-        "verified_disease": "Black Spot (Diplocarpon rosae)" if is_rose else current_disease,
-        "is_different_plant": is_rose,
-        "confidence": 94,
-        "explanation": (
-            "Calibrated foliar verification: Feathery black spot margins and rosaceous serrated leaflets indicate Diplocarpon rosae on Rosa spp."
-            if is_rose
-            else f"Foliar lesion morphology and leaf contour align with {current_disease} on {current_crop}."
-        ),
-        "recommended_action": (
-            "Apply systemic triazole (Tebuconazole 1.0 ml/L). Never spray open flower petals."
-            if is_rose
-            else "Maintain targeted active ingredient rotation with recommended safety PPE."
-        ),
-        "fallback": True,
-        "note": err
-    })
+        "success": False,
+        "error": err or "Multimodal vision verification service is temporarily unavailable."
+    }), 503
 
 
 if __name__ == "__main__":
     init_db()
-    app.run(debug=True, host="0.0.0.0", port=5000)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(debug=True, host="0.0.0.0", port=port)

@@ -286,14 +286,27 @@ def get_recommendations(
     # 3. Chemical Treatments Gating (<50% confidence withheld)
     chemical_treatments_allowed = not is_healthy and (status_code in ["confirmed", "likely"])
     chemical_notice = None
+    chem_list = info.get("chemical_remedies", []) if chemical_treatments_allowed else []
 
-    if status_code == "uncertain":
+    if is_healthy:
+        chemical_notice = (
+            f"No chemical fungicides are required. {crop_name} foliage appears healthy — "
+            "maintain balanced nutrition, clean airflow, and preventive organic care."
+        )
+        chemical_overview = "No synthetic fungicides needed for healthy foliage."
+    elif status_code == "uncertain":
         chemical_treatments_allowed = False
         chemical_notice = (
             "Chemical treatments are suppressed due to uncertain prediction confidence (<50%). "
             "To prevent inappropriate pesticide usage, FloraScan AI requires a confirmed or likely "
             "diagnosis (>=50%) before recommending chemical controls. Please upload a clearer leaf image."
         )
+        chemical_overview = chemical_notice
+    elif chem_list:
+        names = ", ".join(r.get("name", "") for r in chem_list[:2] if r.get("name"))
+        chemical_overview = f"Recommended FRAC-stewarded targeted options for {disease_name} on {crop_name}: {names}."
+    else:
+        chemical_overview = f"Prioritize sanitation and biological management for {disease_name} on {crop_name}."
 
     # Clarification prompt evaluation
     clarification = generate_clarification_prompt(top_hosts, top_predictions, morphology)
@@ -319,9 +332,10 @@ def get_recommendations(
         "cultural_management": info.get("cultural_management", []),
         "prevention": info.get("cultural_management", []),
         "organic_remedies": info.get("organic_remedies", []),
-        "chemical_remedies": info.get("chemical_remedies", []) if chemical_treatments_allowed else [],
+        "chemical_remedies": chem_list,
         "chemical_treatments_allowed": chemical_treatments_allowed,
         "chemical_notice": chemical_notice,
+        "chemical_overview": chemical_overview,
         "tank_mix": info.get("tank_mix", "N/A"),
         "ornamental_care": info.get("ornamental_care", {}),
         "orchard_care": info.get("orchard_care", {}),

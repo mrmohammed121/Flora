@@ -379,6 +379,7 @@ export function getLocalizedSample(presetKey, lang = 'en') {
 export function getLocalizedDiseaseName(diseaseName, lang = 'en') {
   if (!diseaseName) return '';
   const normLang = ['en', 'kn', 'hi'].includes(lang) ? lang : 'en';
+  if (normLang === 'en') return diseaseName;
 
   const map = {
     'Early Blight': {
@@ -405,13 +406,12 @@ export function getLocalizedDiseaseName(diseaseName, lang = 'en') {
       en: 'Apple Scab',
       kn: 'ಸೇಬು ಸ್ಕ್ಯಾಬ್ ರೋಗ (Apple Scab)',
       hi: 'सेब का स्कैब रोग (Apple Scab)'
-    },
-    'Healthy': {
-      en: 'Healthy Leaf',
-      kn: 'ಆರೋಗ್ಯಕರ ಎಲೆ (Healthy Leaf)',
-      hi: 'स्वस्थ पत्ती (Healthy Leaf)'
     }
   };
+
+  if (diseaseName.trim().toLowerCase() === 'healthy') {
+    return normLang === 'kn' ? 'ಆರೋಗ್ಯಕರ ಎಲೆ (Healthy Leaf)' : 'स्वस्थ पत्ती (Healthy Leaf)';
+  }
 
   for (const [key, trans] of Object.entries(map)) {
     if (diseaseName.toLowerCase().includes(key.toLowerCase())) {

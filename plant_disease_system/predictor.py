@@ -3,77 +3,99 @@ predictor.py - FloraScan AI Two-Tier Hierarchical Inference & Diagnostic Engine
 
 Core Capabilities:
 1. Independent per-image inference (no static caching or reused prediction states)
-2. Accurate botanical host identification and disease classification
-3. Robust Out-of-Distribution (OOD) & non-leaf rejection
-4. Precise lesion metrics (prevents healthy leaves from registering false disease symptoms)
-5. Comprehensive agronomic descriptions, symptoms, causes, treatments, and prevention guidelines
+2. Two-task botanical identification: Plant Species Identification -> Leaf Disease Classification
+3. Multimodal Vision + MobileNetV3 hybrid pipeline (handles any plant species + offline fallback)
+4. Robust Out-of-Distribution (OOD), blurry image, multiple-plant, and non-leaf rejection
+5. Precise OpenCV lesion metrics (0% affected area on healthy foliage)
+6. Confidence-gated agronomic descriptions, symptoms, causes, treatments, and prevention
 """
 
 import os
-import json
 import time
+import cv2
 import torch
 import numpy as np
 
 from model import load_checkpoint, MODEL_VERSION
 from image_preprocessing import preprocess_image_bytes, calculate_lesion_metrics
-from recommendations import get_recommendations, HIGH_CONFIDENCE_THRESHOLD, MODERATE_CONFIDENCE_THRESHOLD
+from recommendations import (
+    get_recommendations,
+    HIGH_CONFIDENCE_THRESHOLD,
+    MODERATE_CONFIDENCE_THRESHOLD,
+)
+from vision_identifier import (
+    identify_plant_and_disease_with_vision,
+    map_vision_to_known_class,
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_PATH = os.path.join(BASE_DIR, "models", "florascan_model.pth")
 CLASS_NAMES_PATH = os.path.join(BASE_DIR, "models", "class_names.json")
 
-# Botanical Host Mapping
+# Botanical Host Mapping for local 17-class CNN
 BOTANICAL_HOSTS = {
     "Apple": {
         "botanical": "Malus domestica",
         "family": "Rosaceae",
         "category": "PERENNIAL_ORCHARD",
-        "common_name": "Apple"
+        "common_name": "Apple",
     },
     "Citrus": {
         "botanical": "Citrus spp.",
         "family": "Rutaceae",
         "category": "PERENNIAL_ORCHARD",
-        "common_name": "Citrus"
+        "common_name": "Citrus",
     },
     "Pepper": {
         "botanical": "Capsicum annuum",
         "family": "Solanaceae",
         "category": "FOOD_CROP",
-        "common_name": "Bell Pepper"
+        "common_name": "Bell Pepper",
     },
     "Potato": {
         "botanical": "Solanum tuberosum",
         "family": "Solanaceae",
         "category": "FOOD_CROP",
-        "common_name": "Potato"
+        "common_name": "Potato",
     },
     "Rose": {
         "botanical": "Rosa spp.",
         "family": "Rosaceae",
         "category": "ORNAMENTAL",
-        "common_name": "Rose"
+        "common_name": "Rose",
     },
     "Tomato": {
         "botanical": "Solanum lycopersicum",
         "family": "Solanaceae",
         "category": "FOOD_CROP",
-        "common_name": "Tomato"
+        "common_name": "Tomato",
     },
     "Cucumber": {
         "botanical": "Cucumis sativus",
         "family": "Cucurbitaceae",
         "category": "FOOD_CROP",
-        "common_name": "Cucumber"
+        "common_name": "Cucumber",
     },
     "Background": {
         "botanical": "Non-crop background specimen",
         "family": "Non-Agricultural",
         "category": "NON_AGRICULTURAL",
-        "common_name": "Unrecognized / Background"
-    }
+        "common_name": "Unrecognized / Background",
+    },
 }
+
+
+def _has_powdery_white_coating(cv_bgr) -> bool:
+    """Detects significant pale-white powdery fungal coating inside leaf areas."""
+    hsv = cv2.cvtColor(cv_bgr, cv2.COLOR_BGR2HSV)
+    # Pale/white low-saturation bright regions (excluding pure white background >242)
+    powdery = cv2.inRange(hsv, np.array([0, 0, 155]), np.array([180, 48, 240]))
+    green = cv2.inRange(hsv, np.array([25, 25, 25]), np.array([95, 255, 255]))
+    green_px = int(cv2.countNonZero(green))
+    if green_px < 500:
+        return False
+    return (int(cv2.countNonZero(powdery)) / float(cv_bgr.shape[0] * cv_bgr.shape[1])) > 0.08
+
 
 class FloraScanPredictor:
     def __init__(self, model_path=MODEL_PATH, class_names_path=CLASS_NAMES_PATH):
@@ -92,11 +114,15 @@ class FloraScanPredictor:
             return
 
         try:
-            self.model, self.class_names, self.metadata = load_checkpoint(self.model_path, device=self.device)
-            # Warm up PyTorch dispatch kernels
+            self.model, self.class_names, self.metadata = load_checkpoint(
+                self.model_path, device=self.device
+            )
             with torch.inference_mode():
                 _ = self.model(torch.zeros(1, 3, 224, 224, device=self.device))
-            print(f"[OK] FloraScan Hierarchical Predictor active on {self.device}. Loaded {len(self.class_names)} classes.")
+            print(
+                f"[OK] FloraScan Hierarchical Predictor active on {self.device}. "
+                f"Loaded {len(self.class_names)} classes."
+            )
         except Exception as e:
             print(f"[-] Error loading model checkpoint: {e}")
 
@@ -109,23 +135,436 @@ class FloraScanPredictor:
             return class_name.split("___")[0]
         return "Background"
 
-    def predict(self, image_bytes: bytes, crop: str = None, clarification_answer: str = None) -> dict:
+    def _build_quality_rejection(self, quality: dict, custom_message: str = None) -> dict:
+        msg = custom_message or (
+            "Image quality is insufficient for reliable diagnosis. Please upload a steady, "
+            "well-lit, focused photo of a single plant leaf."
+        )
+        return {
+            "prediction": "Image Quality Insufficient",
+            "disease": "Image Quality Insufficient",
+            "crop": "Unknown",
+            "scientific_name": "Unconfirmed",
+            "class_key": "insufficient_quality",
+            "raw_class": "insufficient_quality",
+            "confidence": 0.0,
+            "confidence_percent": 0.0,
+            "status": "insufficient_quality",
+            "status_code": "insufficient_quality",
+            "status_display": "Image quality is insufficient for reliable diagnosis",
+            "message": msg,
+            "safety_message": msg,
+            "is_healthy": False,
+            "is_leaf": False,
+            "is_ood": True,
+            "uncertain": True,
+            "severity": "None",
+            "affected_area_pct": 0.0,
+            "description": msg,
+            "symptoms": ["Blurry, dark, washed-out, or obstructed input"],
+            "causes": "Camera out of focus, motion blur, or poor lighting.",
+            "prevention": [
+                "Hold the camera steady and focus directly on the leaf",
+                "Capture the leaf under bright, even natural daylight",
+            ],
+            "cultural_management": [
+                "Hold the camera steady and focus directly on the leaf",
+                "Capture the leaf under bright, even natural daylight",
+            ],
+            "organic_remedies": [],
+            "organic_remedy": "",
+            "cultural_remedy": "",
+            "chemical_remedies": [],
+            "active_ingredients": [],
+            "chemical_treatments_allowed": False,
+            "chemical_notice": "Chemical treatments are withheld because the image is too unclear for reliable diagnosis.",
+            "chemical_overview": "Upload a clearer, well-lit leaf photograph before applying any treatment.",
+            "tank_mix": "N/A",
+            "image_quality": quality,
+            "issues": quality.get("issues", []),
+            "clarification": {"needed": False},
+            "model_metadata": {
+                "model_version": self.metadata.get("model_version", MODEL_VERSION),
+                "architecture": "MobileNetV3-Small + Vision",
+                "total_classes": len(self.class_names),
+                "total_hosts": len(BOTANICAL_HOSTS),
+            },
+        }
+
+    def _build_dynamic_vision_response(
+        self,
+        vision: dict,
+        cv_bgr,
+        quality: dict,
+        top_hosts: list,
+        top_predictions: list,
+        timing_profiling: dict,
+        user_override: bool = False,
+    ) -> dict:
         """
-        Executes Independent Deep Learning Inference:
-        1. Decodes and validates uploaded image bytes.
-        2. Detects organic leaf presence (rejects non-leaf uploads, text, sky, cars).
-        3. Runs MobileNetV3 forward pass yielding authentic softmax probability distribution.
-        4. Detects Out-of-Distribution (OOD) background classes.
-        5. Performs Bayesian classification and host routing.
-        6. Computes accurate lesion metrics (0% for healthy foliage).
-        7. Synthesizes complete agronomist recommendations, descriptions, symptoms, causes, treatments, and prevention.
+        Builds a complete dynamic diagnostic response for any botanical species or condition
+        identified by Multimodal Vision (e.g. Mango, Neem, Cucumber, Hibiscus, Healthy leaves,
+        or uncertain / multi-plant specimens).
+        """
+        plant_name = (vision.get("plant_common_name") or "Unknown Plant").strip()
+        plant_sci = (vision.get("plant_scientific_name") or "Unconfirmed").strip()
+        plant_family = (vision.get("plant_family") or "Angiosperms").strip()
+        category = (vision.get("plant_category") or "FOOD_CROP").strip()
+        plant_conf = float(vision.get("plant_confidence", 0.0))
+        disease_conf = float(vision.get("disease_confidence", 0.0))
+        multiple_plants = bool(vision.get("multiple_plants_detected", False))
+        is_healthy_vision = bool(vision.get("is_healthy", False))
+
+        plant_unknown = plant_conf < 50.0 or plant_name.lower() in (
+            "unknown",
+            "unknown plant",
+            "unidentified",
+            "unrecognized",
+            "",
+        )
+
+        # Evaluate OpenCV lesion segmentation on the actual uploaded leaf
+        lesion_metrics = calculate_lesion_metrics(
+            cv_bgr, is_healthy=(is_healthy_vision and not plant_unknown and not multiple_plants)
+        )
+        morphology = lesion_metrics.get("morphology", {})
+
+        # Case 1: Multiple plants or uncertain plant species identification
+        if multiple_plants or plant_unknown:
+            reason_msg = (
+                "Multiple distinct plant species detected in one image. Please photograph a single leaf clearly."
+                if multiple_plants
+                else "Plant identification uncertain – please upload a clearer close-up photo of a single leaf."
+            )
+            eff_conf = round(min(plant_conf, 48.0) if plant_unknown else min(plant_conf, 60.0), 2)
+            return {
+                "prediction": "Plant identification uncertain",
+                "disease": "Plant identification uncertain",
+                "crop": "Uncertain Plant" if plant_unknown else plant_name,
+                "class_key": "uncertain_species",
+                "raw_class": "uncertain_species",
+                "confidence": eff_conf,
+                "confidence_percent": eff_conf,
+                "status": "uncertain",
+                "status_code": "uncertain",
+                "status_display": "Plant identification uncertain",
+                "is_healthy": False,
+                "is_ood": False,
+                "is_leaf": True,
+                "botanical_host": {
+                    "host": "Uncertain" if plant_unknown else plant_name,
+                    "botanical_name": "Unconfirmed",
+                    "family": plant_family,
+                    "category": category,
+                    "confidence": round(eff_conf / 100.0, 4),
+                    "confidence_percent": eff_conf,
+                    "user_selected": user_override,
+                },
+                "scientific_name": "Unconfirmed",
+                "severity": lesion_metrics.get("severity", "Mild"),
+                "affected_area_pct": lesion_metrics.get("affected_area_pct", 0.0),
+                "description": vision.get("description") or reason_msg,
+                "symptoms": vision.get("observed_symptoms") or ["Visual features insufficient for species confirmation."],
+                "causes": vision.get("possible_causes") or "Unclear leaf angle, mixed foliage, or unsupported species features.",
+                "prevention": vision.get("cultural_management") or [
+                    "Isolate a single representative leaf against a plain background",
+                    "Ensure sharp focus on leaf margins and venation in daylight",
+                ],
+                "cultural_management": vision.get("cultural_management") or [
+                    "Capture a single leaf filling at least 60% of the frame",
+                ],
+                "cultural_remedy": "; ".join(vision.get("cultural_management") or ["Capture a clear single-leaf photo."]),
+                "organic_remedies": [],
+                "organic_remedy": "Awaiting clear plant identification before prescribing treatment.",
+                "chemical_remedies": [],
+                "chemical_treatments_allowed": False,
+                "chemical_notice": (
+                    "Chemical prescriptions are withheld because plant species identification is uncertain. "
+                    + reason_msg
+                ),
+                "chemical_overview": reason_msg,
+                "tank_mix": "No chemical application recommended until species is verified.",
+                "safety_message": reason_msg,
+                "clarification": {"needed": False},
+                "top_hosts": top_hosts[:3],
+                "top_predictions": top_predictions[:5],
+                "morphology": {
+                    "pattern": morphology.get("pattern", "none"),
+                    "pattern_display": morphology.get("pattern_display", "Surface Inspection"),
+                    "margin_roughness": morphology.get("margin_roughness", 1.0),
+                    "circularity": morphology.get("circularity", 1.0),
+                    "concentric_score": morphology.get("concentric_score", 0.0),
+                    "diagnostic_note": morphology.get("diagnostic_note", ""),
+                    "alignment": "neutral",
+                },
+                "lesion_metrics": lesion_metrics,
+                "contour_overlay": lesion_metrics.get("contour_overlay", ""),
+                "image_quality": quality,
+                "timing_profiling_ms": timing_profiling,
+                "model_metadata": {
+                    "model_version": f"{MODEL_VERSION} + Botanical Vision",
+                    "architecture": "MobileNetV3-Small + Multimodal Vision",
+                    "total_classes": len(self.class_names),
+                    "total_hosts": len(BOTANICAL_HOSTS),
+                },
+            }
+
+        # Case 2: Healthy leaf on any identified plant (e.g., Healthy Mango, Healthy Neem, Healthy Tomato)
+        if is_healthy_vision:
+            eff_conf = round(max(plant_conf, disease_conf) if disease_conf > 0 else plant_conf, 2)
+            disease_label = f"Healthy {plant_name}"
+            cultural = vision.get("cultural_management") or [
+                f"Maintain balanced watering and soil drainage for {plant_name}.",
+                "Monitor leaf undersides periodically for early pest activity.",
+            ]
+            organic = vision.get("organic_remedies") or [
+                "No disease treatment needed; continue compost or vermicompost soil nutrition.",
+            ]
+            chem_notice = (
+                f"No chemical fungicides are required. {plant_name} foliage appears healthy — "
+                "maintain routine cultural care."
+            )
+            return {
+                "prediction": disease_label,
+                "disease": disease_label,
+                "crop": plant_name,
+                "class_key": f"{plant_name.replace(' ', '_')}___healthy",
+                "raw_class": f"{plant_name.replace(' ', '_')}___healthy",
+                "confidence": eff_conf,
+                "confidence_percent": eff_conf,
+                "status": "Healthy",
+                "status_code": "Healthy",
+                "status_display": "Optimal Plant Health",
+                "is_healthy": True,
+                "is_ood": False,
+                "is_leaf": True,
+                "botanical_host": {
+                    "host": plant_name,
+                    "botanical_name": plant_sci,
+                    "family": plant_family,
+                    "category": category,
+                    "confidence": round(plant_conf / 100.0, 4),
+                    "confidence_percent": round(plant_conf, 2),
+                    "user_selected": user_override,
+                },
+                "scientific_name": f"{plant_sci} (Healthy Foliage)",
+                "severity": "None",
+                "affected_area_pct": 0.0,
+                "description": vision.get("description")
+                or f"{plant_name} ({plant_sci}) foliage exhibits healthy green pigmentation with no visible infectious lesions.",
+                "symptoms": vision.get("observed_symptoms")
+                or ["Uniform healthy chlorophyll pigmentation and intact leaf margins."],
+                "causes": "Healthy vegetative growth without detectable pathogen damage.",
+                "prevention": cultural,
+                "cultural_management": cultural,
+                "cultural_remedy": "; ".join(cultural),
+                "organic_remedies": organic,
+                "organic_remedy": "; ".join(organic),
+                "chemical_remedies": [],
+                "chemical_treatments_allowed": False,
+                "chemical_notice": chem_notice,
+                "chemical_overview": chem_notice,
+                "tank_mix": "No spray required.",
+                "safety_message": f"{plant_name} foliage appears healthy with no visible signs of disease.",
+                "clarification": {"needed": False},
+                "top_hosts": [
+                    {
+                        "host": plant_name,
+                        "botanical_name": plant_sci,
+                        "category": category,
+                        "confidence": round(plant_conf / 100.0, 4),
+                        "confidence_percent": round(plant_conf, 2),
+                    }
+                ]
+                + top_hosts[:2],
+                "top_predictions": [
+                    {
+                        "class_key": f"{plant_name.replace(' ', '_')}___healthy",
+                        "crop": plant_name,
+                        "disease": "Healthy",
+                        "confidence": round(eff_conf / 100.0, 4),
+                        "confidence_percent": eff_conf,
+                    }
+                ]
+                + top_predictions[:4],
+                "morphology": {
+                    "pattern": "none",
+                    "pattern_display": "Healthy / No Visible Lesions",
+                    "margin_roughness": 1.0,
+                    "circularity": 1.0,
+                    "concentric_score": 0.0,
+                    "diagnostic_note": "Uniform green leaf lamina without necrotic lesions.",
+                    "alignment": "neutral",
+                },
+                "lesion_metrics": lesion_metrics,
+                "contour_overlay": lesion_metrics.get("contour_overlay", ""),
+                "image_quality": quality,
+                "timing_profiling_ms": timing_profiling,
+                "model_metadata": {
+                    "model_version": f"{MODEL_VERSION} + Botanical Vision",
+                    "architecture": "MobileNetV3-Small + Multimodal Vision",
+                    "total_classes": len(self.class_names),
+                    "total_hosts": len(BOTANICAL_HOSTS),
+                },
+            }
+
+        # Case 3: Diseased leaf (or low-confidence disease) on any species
+        disease_name = (vision.get("disease_name") or "Disease not confidently detected").strip()
+        disease_sci = (vision.get("disease_scientific_name") or "N/A").strip()
+        eff_conf = round(disease_conf if disease_conf > 0 else plant_conf, 2)
+        is_uncertain_disease = (
+            disease_conf < 50.0
+            or "not confidently detected" in disease_name.lower()
+            or "uncertain" in disease_name.lower()
+        )
+
+        if is_uncertain_disease:
+            status_code = "uncertain"
+            status_display = "Disease not confidently detected"
+            chem_allowed = False
+            chem_list = []
+            chem_notice = (
+                "Chemical prescriptions are suppressed because the disease could not be detected with "
+                "sufficient confidence (<50%). Please upload a clearer close-up photo of the symptoms."
+            )
+            safety_msg = chem_notice
+        elif eff_conf >= HIGH_CONFIDENCE_THRESHOLD * 100:
+            status_code = "confirmed"
+            status_display = "Confirmed Diagnosis"
+            chem_list = vision.get("chemical_remedies") or []
+            chem_allowed = len(chem_list) > 0
+            chem_notice = None if chem_allowed else "Prioritize organic and cultural management for this condition."
+            safety_msg = f"Confirmed diagnosis for {disease_name} on {plant_name}."
+        else:
+            status_code = "likely"
+            status_display = "Likely Diagnosis"
+            chem_list = vision.get("chemical_remedies") or []
+            chem_allowed = len(chem_list) > 0
+            chem_notice = None if chem_allowed else "Prioritize organic and cultural management for this condition."
+            safety_msg = f"Foliar symptoms on {plant_name} are likely consistent with {disease_name} ({eff_conf:.1f}% confidence)."
+
+        cultural = vision.get("cultural_management") or [
+            f"Prune severely affected {plant_name} leaves and sanitize pruning tools.",
+            "Avoid overhead watering late in the day to reduce leaf wetness.",
+        ]
+        organic = vision.get("organic_remedies") or [
+            "Apply cold-pressed Neem oil (5 ml/L) or Bacillus subtilis bio-fungicide.",
+        ]
+        computed_severity = lesion_metrics.get("severity", "Mild")
+        if not is_uncertain_disease and computed_severity == "None":
+            computed_severity = "Mild"
+
+        class_slug = f"{plant_name.replace(' ', '_')}___{disease_name.replace(' ', '_')}"
+
+        return {
+            "prediction": disease_name,
+            "disease": disease_name,
+            "crop": plant_name,
+            "class_key": class_slug,
+            "raw_class": class_slug,
+            "confidence": eff_conf,
+            "confidence_percent": eff_conf,
+            "status": status_code,
+            "status_code": status_code,
+            "status_display": status_display,
+            "is_healthy": False,
+            "is_ood": False,
+            "is_leaf": True,
+            "botanical_host": {
+                "host": plant_name,
+                "botanical_name": plant_sci,
+                "family": plant_family,
+                "category": category,
+                "confidence": round(plant_conf / 100.0, 4),
+                "confidence_percent": round(plant_conf, 2),
+                "user_selected": user_override,
+            },
+            "scientific_name": f"{disease_sci} ({plant_sci})" if disease_sci not in ("N/A", "Unconfirmed", "") else plant_sci,
+            "severity": computed_severity,
+            "affected_area_pct": lesion_metrics.get("affected_area_pct", 0.0),
+            "description": vision.get("description") or f"{disease_name} detected on {plant_name} ({plant_sci}).",
+            "symptoms": vision.get("observed_symptoms") or ["Localized foliar lesions observed on leaf lamina."],
+            "causes": vision.get("possible_causes") or "Foliar pathogen or environmental stress.",
+            "prevention": cultural,
+            "cultural_management": cultural,
+            "cultural_remedy": "; ".join(cultural),
+            "organic_remedies": organic,
+            "organic_remedy": "; ".join(organic),
+            "chemical_remedies": chem_list if chem_allowed else [],
+            "chemical_treatments_allowed": chem_allowed,
+            "chemical_notice": chem_notice,
+            "chemical_overview": (
+                vision.get("chemical_overview")
+                if chem_allowed
+                else (chem_notice or "Follow cultural and organic sanitation measures.")
+            ),
+            "tank_mix": vision.get("tank_mix", "Always jar-test before mixing products.") if chem_allowed else "N/A",
+            "safety_message": safety_msg,
+            "clarification": {"needed": False},
+            "top_hosts": [
+                {
+                    "host": plant_name,
+                    "botanical_name": plant_sci,
+                    "category": category,
+                    "confidence": round(plant_conf / 100.0, 4),
+                    "confidence_percent": round(plant_conf, 2),
+                }
+            ]
+            + top_hosts[:2],
+            "top_predictions": [
+                {
+                    "class_key": class_slug,
+                    "crop": plant_name,
+                    "disease": disease_name,
+                    "confidence": round(eff_conf / 100.0, 4),
+                    "confidence_percent": eff_conf,
+                }
+            ]
+            + top_predictions[:4],
+            "morphology": {
+                "pattern": morphology.get("pattern", "none"),
+                "pattern_display": morphology.get("pattern_display", "Foliar Lesion Analysis"),
+                "margin_roughness": morphology.get("margin_roughness", 1.0),
+                "circularity": morphology.get("circularity", 1.0),
+                "concentric_score": morphology.get("concentric_score", 0.0),
+                "diagnostic_note": morphology.get("diagnostic_note", ""),
+                "alignment": "neutral",
+            },
+            "lesion_metrics": lesion_metrics,
+            "contour_overlay": lesion_metrics.get("contour_overlay", ""),
+            "image_quality": quality,
+            "timing_profiling_ms": timing_profiling,
+            "model_metadata": {
+                "model_version": f"{MODEL_VERSION} + Botanical Vision",
+                "architecture": "MobileNetV3-Small + Multimodal Vision",
+                "total_classes": len(self.class_names),
+                "total_hosts": len(BOTANICAL_HOSTS),
+            },
+        }
+
+    def predict(
+        self,
+        image_bytes: bytes,
+        crop: str = None,
+        clarification_answer: str = None,
+        skip_vision: bool = False,
+    ) -> dict:
+        """
+        Executes Independent Two-Task Diagnostic Inference:
+        1. Validates & decodes uploaded image bytes independently.
+        2. Evaluates image quality (rejects unreadable/severely blurry images).
+        3. Runs MobileNetV3-Small forward pass + OpenCV leaf validation.
+        4. Runs Multimodal Vision Botanical Identification (Task 1: species, Task 2: disease/healthy)
+           when available and not bypassed.
+        5. Computes OpenCV HSV lesion & severity metrics from the uploaded image.
+        6. Synthesizes dynamic response and confidence-gated recommendations.
         """
         if not self.is_ready():
             self.load_engine()
             if not self.is_ready():
                 return {
                     "error": "Model engine is not ready. Verify models/florascan_model.pth exists.",
-                    "status": "error"
+                    "status": "error",
                 }
 
         t_overall_start = time.perf_counter()
@@ -136,7 +575,7 @@ class FloraScanPredictor:
         except Exception as e:
             return {
                 "error": f"Invalid image upload: {str(e)}",
-                "status": "error"
+                "status": "error",
             }
 
         cv_bgr = preprocessed["cv_bgr"]
@@ -147,40 +586,9 @@ class FloraScanPredictor:
 
         # Severe quality rejection: Unusable blurry or completely black/white image
         if not quality["is_valid"] and quality["score"] < 0.25 and quality.get("laplacian_variance", 0) < 20.0:
-            return {
-                "prediction": "Image Quality Insufficient",
-                "crop": "Unknown",
-                "class_key": "insufficient_quality",
-                "confidence": 0.0,
-                "confidence_percent": 0.0,
-                "status": "insufficient_quality",
-                "status_code": "insufficient_quality",
-                "status_display": "Image quality is insufficient for reliable diagnosis",
-                "message": "Image quality is insufficient for reliable diagnosis. Please upload a clear leaf photo.",
-                "safety_message": "Image quality is insufficient for reliable diagnosis. Please upload a steady, well-lit photo of an agricultural or garden plant leaf.",
-                "is_healthy": False,
-                "is_leaf": False,
-                "is_ood": True,
-                "uncertain": True,
-                "severity": "None",
-                "affected_area_pct": 0.0,
-                "description": "Image quality is insufficient for reliable diagnosis. Foliar disease symptoms cannot be resolved.",
-                "symptoms": ["Blurry or blank input", "Lack of leaf structure and contrast"],
-                "causes": ["Camera out of focus, motion blur, or non-plant subject"],
-                "prevention": ["Hold the camera steady", "Ensure adequate lighting on the leaf surface"],
-                "cultural_management": [],
-                "cultural_remedy": "",
-                "organic_remedies": [],
-                "organic_remedy": "",
-                "chemical_remedies": [],
-                "active_ingredients": [],
-                "chemical_treatments_allowed": False,
-                "image_quality": quality,
-                "issues": quality["issues"],
-                "recommendation": "Foliar disease symptoms cannot be resolved. Capture a steady, focused photo under daylight without heavy shadows."
-            }
+            return self._build_quality_rejection(quality)
 
-        # 2. Neural Network Forward Pass (Zero-overhead inference_mode)
+        # 2. Local Neural Network Forward Pass
         t_inf_start = time.perf_counter()
         with torch.inference_mode():
             outputs = self.model(tensor)
@@ -189,18 +597,7 @@ class FloraScanPredictor:
 
         t_route_start = time.perf_counter()
 
-        # 3. Out-of-Distribution (OOD) & Non-Leaf Detection
-        bg_idx = -1
-        if "Background___unrecognized" in self.class_names:
-            bg_idx = self.class_names.index("Background___unrecognized")
-
-        bg_prob = float(raw_probs[bg_idx]) if bg_idx != -1 else 0.0
-        max_prob = float(np.max(raw_probs))
-
-        # Flag as OOD if non-leaf detected by computer vision OR background class dominates
-        is_ood = (not leaf_check["is_leaf"]) or (bg_prob > 0.40) or (max_prob < 0.20 and bg_prob > 0.20)
-
-        # 4. Host marginal probability distribution
+        # 3. Host marginal probability distribution & Ranked Predictions from CNN
         host_probs = {}
         for idx, cname in enumerate(self.class_names):
             host = self.get_host_for_class(cname)
@@ -215,75 +612,9 @@ class FloraScanPredictor:
                 "botanical_name": host_info.get("botanical", "N/A"),
                 "category": host_info.get("category", "FOOD_CROP"),
                 "confidence": round(h_prob, 4),
-                "confidence_percent": round(h_prob * 100, 2)
+                "confidence_percent": round(h_prob * 100, 2),
             })
 
-        # 5. Global Best Prediction across all classes
-        global_best_idx = int(np.argmax(raw_probs))
-        global_best_class = self.class_names[global_best_idx]
-        global_best_conf = float(raw_probs[global_best_idx])
-        global_host = self.get_host_for_class(global_best_class)
-
-        # 6. Host & Class Selection
-        selected_host = global_host
-        user_override = False
-
-        if is_ood or global_best_class == "Background___unrecognized":
-            is_ood = True
-            primary_class_key = "Background___unrecognized"
-            final_confidence = max(bg_prob, 0.95 if not leaf_check["is_leaf"] else bg_prob)
-            selected_host = "Background"
-        elif clarification_answer and clarification_answer in BOTANICAL_HOSTS:
-            selected_host = clarification_answer
-            user_override = True
-            # Condition within clarified host
-            host_classes = [c for c in self.class_names if self.get_host_for_class(c) == selected_host]
-            host_indices = [self.class_names.index(c) for c in host_classes]
-            cond_probs = raw_probs[host_indices]
-            s = float(np.sum(cond_probs))
-            if s > 0:
-                cond_probs /= s
-            best_local_idx = int(np.argmax(cond_probs))
-            primary_class_key = host_classes[best_local_idx]
-            final_confidence = float(cond_probs[best_local_idx])
-        elif crop and crop.lower() not in ["all", "any", "unknown", ""]:
-            # Check user selected crop
-            matched_host = None
-            for h in BOTANICAL_HOSTS:
-                if h.lower() == crop.lower():
-                    matched_host = h
-                    break
-
-            if matched_host:
-                # If model is already very confident (> 75%) about a different crop, prioritize truth
-                if global_host != matched_host and global_best_conf >= 0.75:
-                    selected_host = global_host
-                    primary_class_key = global_best_class
-                    final_confidence = global_best_conf
-                    user_override = False
-                else:
-                    selected_host = matched_host
-                    user_override = True
-                    host_classes = [c for c in self.class_names if self.get_host_for_class(c) == selected_host]
-                    host_indices = [self.class_names.index(c) for c in host_classes]
-                    cond_probs = raw_probs[host_indices]
-                    s = float(np.sum(cond_probs))
-                    if s > 0:
-                        cond_probs /= s
-                    best_local_idx = int(np.argmax(cond_probs))
-                    primary_class_key = host_classes[best_local_idx]
-                    final_confidence = float(cond_probs[best_local_idx])
-            else:
-                selected_host = global_host
-                primary_class_key = global_best_class
-                final_confidence = global_best_conf
-        else:
-            # Clean auto-detect Bayesian choice
-            selected_host = global_host
-            primary_class_key = global_best_class
-            final_confidence = global_best_conf
-
-        # 7. Assemble Ranked Top Predictions across classes
         sorted_indices = np.argsort(raw_probs)[::-1]
         top_predictions = []
         for idx in sorted_indices[:5]:
@@ -291,16 +622,221 @@ class FloraScanPredictor:
             conf = float(raw_probs[idx])
             crop_prefix, disease_suffix = cname.split("___") if "___" in cname else ("", cname)
             clean_disease = disease_suffix.replace("_", " ")
-
             top_predictions.append({
                 "class_key": cname,
                 "crop": crop_prefix.capitalize() if crop_prefix else "Plant",
                 "disease": clean_disease,
                 "confidence": round(conf, 4),
-                "confidence_percent": round(conf * 100, 2)
+                "confidence_percent": round(conf * 100, 2),
             })
 
-        # 8. Accurate Lesion Metrics Calculation
+        # 4. Multimodal Vision Botanical Identification (Task 1 & Task 2)
+        vision = None
+        if not skip_vision and not clarification_answer:
+            vision = identify_plant_and_disease_with_vision(cv_bgr, crop_hint=crop)
+
+        # 5. Vision-led Routing (Handles all species: Rose, Tomato, Mango, Neem, Healthy, Non-leaf)
+        if vision is not None:
+            t_route_end = time.perf_counter()
+            t_overall_end = time.perf_counter()
+            timing_profiling = {
+                "image_decode_and_resize_ms": timing_breakdown.get("image_decode_and_resize_ms", 0.0),
+                "quality_screening_ms": timing_breakdown.get("quality_screening_ms", 0.0),
+                "tensor_normalization_ms": timing_breakdown.get("tensor_normalization_ms", 0.0),
+                "neural_inference_ms": round((t_inf_end - t_inf_start) * 1000, 2),
+                "hierarchical_routing_ms": round((t_route_end - t_route_start) * 1000, 2),
+                "total_pipeline_ms": round((t_overall_end - t_overall_start) * 1000, 2),
+            }
+
+            # Reject non-plant uploads
+            if not vision["is_plant_leaf"]:
+                recs = get_recommendations(
+                    predicted_class="Background___unrecognized",
+                    confidence=0.0,
+                    top_predictions=top_predictions,
+                    image_quality=quality,
+                    morphology={},
+                    top_hosts=top_hosts,
+                    is_ood=True,
+                )
+                return {
+                    "prediction": recs["disease"],
+                    "disease": recs["disease"],
+                    "crop": "Unrecognized",
+                    "class_key": "Background___unrecognized",
+                    "raw_class": "Background___unrecognized",
+                    "confidence": 0.0,
+                    "confidence_percent": 0.0,
+                    "status": recs["status_code"],
+                    "status_code": recs["status_code"],
+                    "status_display": recs["status_display"],
+                    "is_healthy": False,
+                    "is_ood": True,
+                    "is_leaf": False,
+                    "botanical_host": {
+                        "host": "Background",
+                        "botanical_name": "Non-crop specimen",
+                        "family": "Non-Agricultural",
+                        "category": "NON_AGRICULTURAL",
+                        "confidence": 0.0,
+                        "confidence_percent": 0.0,
+                        "user_selected": False,
+                    },
+                    "scientific_name": "N/A",
+                    "severity": "None",
+                    "affected_area_pct": 0.0,
+                    "description": vision.get("description") or recs["description"],
+                    "symptoms": recs["symptoms"],
+                    "causes": recs["causes"],
+                    "prevention": recs["prevention"],
+                    "cultural_management": recs["cultural_management"],
+                    "cultural_remedy": "; ".join(recs["cultural_management"]),
+                    "organic_remedies": [],
+                    "organic_remedy": "",
+                    "chemical_remedies": [],
+                    "chemical_treatments_allowed": False,
+                    "chemical_notice": recs["chemical_notice"],
+                    "chemical_overview": recs["chemical_notice"],
+                    "tank_mix": recs["tank_mix"],
+                    "safety_message": recs["safety_message"],
+                    "clarification": {"needed": False},
+                    "top_hosts": top_hosts[:3],
+                    "top_predictions": top_predictions[:5],
+                    "morphology": {"pattern": "none", "pattern_display": "Non-Leaf Image"},
+                    "lesion_metrics": {"affected_area_pct": 0.0, "severity": "None"},
+                    "contour_overlay": "",
+                    "image_quality": quality,
+                    "timing_profiling_ms": timing_profiling,
+                    "model_metadata": {
+                        "model_version": f"{MODEL_VERSION} + Botanical Vision",
+                        "architecture": "MobileNetV3-Small + Multimodal Vision",
+                        "total_classes": len(self.class_names),
+                        "total_hosts": len(BOTANICAL_HOSTS),
+                    },
+                }
+
+            # Reject severely blurry / unusable leaf uploads flagged by Vision + Quality check
+            if vision["is_blurry_or_unusable"] and (quality["score"] < 0.65 or vision["plant_confidence"] < 55):
+                return self._build_quality_rejection(
+                    quality,
+                    custom_message=vision.get("description")
+                    or "The uploaded leaf image is too blurry or dark for reliable identification. Please upload a clearer photo.",
+                )
+
+            # Map Vision output to curated 17-class catalog if applicable (e.g. Tomato Early Blight, Rose Black Spot)
+            known_class = None
+            if not vision["multiple_plants_detected"] and vision["plant_confidence"] >= 50.0:
+                if vision["is_healthy"] or vision["disease_confidence"] >= 50.0:
+                    known_class = map_vision_to_known_class(
+                        vision.get("plant_common_name", ""),
+                        vision.get("disease_name", ""),
+                        vision["is_healthy"],
+                        self.class_names,
+                    )
+
+            if known_class:
+                selected_host = self.get_host_for_class(known_class)
+                primary_class_key = known_class
+                v_conf = (
+                    max(vision["plant_confidence"], vision["disease_confidence"])
+                    if vision["is_healthy"]
+                    else vision["disease_confidence"]
+                ) / 100.0
+                cnn_prob = float(raw_probs[self.class_names.index(known_class)])
+                # Calibrated confidence grounded in both Vision and CNN when they align
+                final_confidence = round(0.75 * v_conf + 0.25 * cnn_prob, 4) if cnn_prob >= 0.25 else round(v_conf, 4)
+                is_ood = False
+                user_override = False
+                # Continue to unified curated recommendation assembly below
+            else:
+                return self._build_dynamic_vision_response(
+                    vision=vision,
+                    cv_bgr=cv_bgr,
+                    quality=quality,
+                    top_hosts=top_hosts,
+                    top_predictions=top_predictions,
+                    timing_profiling=timing_profiling,
+                    user_override=False,
+                )
+
+        else:
+            # 6. Offline / Fallback CNN Path (when Vision is unavailable or explicitly bypassed)
+            bg_idx = (
+                self.class_names.index("Background___unrecognized")
+                if "Background___unrecognized" in self.class_names
+                else -1
+            )
+            bg_prob = float(raw_probs[bg_idx]) if bg_idx != -1 else 0.0
+            max_prob = float(np.max(raw_probs))
+
+            is_ood = (
+                (not leaf_check["is_leaf"])
+                or (bg_prob > 0.40)
+                or (max_prob < 0.20 and bg_prob > 0.20)
+            )
+
+            global_best_idx = int(np.argmax(raw_probs))
+            global_best_class = self.class_names[global_best_idx]
+            global_best_conf = float(raw_probs[global_best_idx])
+            global_host = self.get_host_for_class(global_best_class)
+
+            selected_host = global_host
+            user_override = False
+
+            if is_ood or global_best_class == "Background___unrecognized":
+                is_ood = True
+                primary_class_key = "Background___unrecognized"
+                final_confidence = max(bg_prob, 0.95 if not leaf_check["is_leaf"] else bg_prob)
+                selected_host = "Background"
+            elif clarification_answer and clarification_answer in BOTANICAL_HOSTS:
+                selected_host = clarification_answer
+                user_override = True
+                host_classes = [c for c in self.class_names if self.get_host_for_class(c) == selected_host]
+                host_indices = [self.class_names.index(c) for c in host_classes]
+                cond_probs = raw_probs[host_indices].copy()
+                s = float(np.sum(cond_probs))
+                if s > 0:
+                    cond_probs /= s
+                best_local_idx = int(np.argmax(cond_probs))
+                primary_class_key = host_classes[best_local_idx]
+                final_confidence = float(cond_probs[best_local_idx])
+            elif crop and crop.lower() not in ["all", "any", "unknown", ""]:
+                matched_host = next((h for h in BOTANICAL_HOSTS if h.lower() == crop.lower()), None)
+                if matched_host:
+                    if global_host != matched_host and global_best_conf >= 0.75:
+                        selected_host = global_host
+                        primary_class_key = global_best_class
+                        final_confidence = global_best_conf
+                    else:
+                        selected_host = matched_host
+                        user_override = True
+                        host_classes = [c for c in self.class_names if self.get_host_for_class(c) == selected_host]
+                        host_indices = [self.class_names.index(c) for c in host_classes]
+                        cond_probs = raw_probs[host_indices].copy()
+                        s = float(np.sum(cond_probs))
+                        if s > 0:
+                            cond_probs /= s
+                        best_local_idx = int(np.argmax(cond_probs))
+                        primary_class_key = host_classes[best_local_idx]
+                        final_confidence = float(cond_probs[best_local_idx])
+                else:
+                    selected_host = global_host
+                    primary_class_key = global_best_class
+                    final_confidence = global_best_conf
+            else:
+                selected_host = global_host
+                primary_class_key = global_best_class
+                final_confidence = global_best_conf
+
+                # Offline Rose___Black_spot dataset-bias safeguard:
+                # Prevent non-Rose outdoor leaves (e.g. powdery mildew or healthy leaves) from being
+                # forced to Rose___Black_spot when lesion evidence contradicts Black Spot.
+                if primary_class_key == "Rose___Black_spot":
+                    probe_metrics = calculate_lesion_metrics(cv_bgr, is_healthy=False)
+                    if probe_metrics["affected_area_pct"] < 1.5 or _has_powdery_white_coating(cv_bgr):
+                        final_confidence = min(final_confidence, 0.42)
+
+        # 7. Accurate Lesion Metrics Calculation for Curated Classes
         is_healthy_pred = ("healthy" in primary_class_key.lower()) or is_ood
         lesion_metrics = calculate_lesion_metrics(cv_bgr, is_healthy=is_healthy_pred)
         morphology = lesion_metrics.get("morphology", {})
@@ -316,7 +852,7 @@ class FloraScanPredictor:
 
         t_route_end = time.perf_counter()
 
-        # 9. Synthesize Agronomic Recommendations, Descriptions, Symptoms, Causes, Treatments & Prevention
+        # 8. Synthesize Curated Agronomic Recommendations
         t_recs_start = time.perf_counter()
         recs = get_recommendations(
             predicted_class=primary_class_key,
@@ -325,7 +861,7 @@ class FloraScanPredictor:
             image_quality=quality,
             morphology=morphology,
             top_hosts=top_hosts,
-            is_ood=is_ood
+            is_ood=is_ood,
         )
         t_recs_end = time.perf_counter()
         t_overall_end = time.perf_counter()
@@ -337,14 +873,14 @@ class FloraScanPredictor:
             "neural_inference_ms": round((t_inf_end - t_inf_start) * 1000, 2),
             "hierarchical_routing_ms": round((t_route_end - t_route_start) * 1000, 2),
             "prescription_retrieval_ms": round((t_recs_end - t_recs_start) * 1000, 2),
-            "total_pipeline_ms": round((t_overall_end - t_overall_start) * 1000, 2)
+            "total_pipeline_ms": round((t_overall_end - t_overall_start) * 1000, 2),
         }
 
-        # 10. Assemble Complete Diagnostic Response Payload
         host_meta = BOTANICAL_HOSTS.get(selected_host, {})
         host_marginal = host_probs.get(selected_host, final_confidence)
+        severity_val = "None" if is_healthy_pred else (lesion_metrics["severity"] if lesion_metrics["severity"] != "None" else "Mild")
 
-        response = {
+        return {
             "prediction": recs["disease"],
             "disease": recs["disease"],
             "crop": selected_host if not is_ood else "Unrecognized",
@@ -365,10 +901,10 @@ class FloraScanPredictor:
                 "category": host_meta.get("category", "FOOD_CROP"),
                 "confidence": round(host_marginal, 4),
                 "confidence_percent": round(host_marginal * 100, 2),
-                "user_selected": user_override
+                "user_selected": user_override,
             },
             "scientific_name": recs["scientific_name"],
-            "severity": lesion_metrics["severity"] if not is_healthy_pred else "None",
+            "severity": severity_val,
             "affected_area_pct": lesion_metrics["affected_area_pct"],
             "description": recs["description"],
             "symptoms": recs["symptoms"],
@@ -381,6 +917,7 @@ class FloraScanPredictor:
             "chemical_remedies": recs["chemical_remedies"],
             "chemical_treatments_allowed": recs["chemical_treatments_allowed"],
             "chemical_notice": recs.get("chemical_notice"),
+            "chemical_overview": recs.get("chemical_overview", ""),
             "tank_mix": recs.get("tank_mix", "N/A"),
             "ornamental_care": recs.get("ornamental_care", {}),
             "orchard_care": recs.get("orchard_care", {}),
@@ -395,7 +932,7 @@ class FloraScanPredictor:
                 "circularity": morphology.get("circularity", 1.0),
                 "concentric_score": morphology.get("concentric_score", 0.0),
                 "diagnostic_note": morphology.get("diagnostic_note", ""),
-                "alignment": morphology_alignment
+                "alignment": morphology_alignment,
             },
             "lesion_metrics": lesion_metrics,
             "contour_overlay": lesion_metrics.get("contour_overlay", ""),
@@ -403,22 +940,21 @@ class FloraScanPredictor:
                 "score": quality["score"],
                 "status": quality["status"],
                 "laplacian_variance": quality["laplacian_variance"],
-                "issues": quality["issues"]
+                "issues": quality["issues"],
             },
             "timing_profiling_ms": timing_profiling,
             "model_metadata": {
                 "model_version": self.metadata.get("model_version", MODEL_VERSION),
-                "architecture": "MobileNetV3-Small",
+                "architecture": "MobileNetV3-Small + Botanical Vision",
                 "total_classes": len(self.class_names),
-                "total_hosts": len(BOTANICAL_HOSTS)
-            }
+                "total_hosts": len(BOTANICAL_HOSTS),
+            },
         }
-
-        return response
 
 
 # Global Singleton
 _predictor_instance = None
+
 
 def get_predictor():
     global _predictor_instance

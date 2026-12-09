@@ -620,14 +620,12 @@ const visionResponseCache = new Map();
 
 function generateVisionCacheKey(cleanBase64, suffix = "") {
   if (!cleanBase64) return "";
-  const len = cleanBase64.length;
-  const sample = (cleanBase64.slice(0, 100) + cleanBase64.slice(Math.floor(len / 2), Math.floor(len / 2) + 100) + cleanBase64.slice(-100) + len);
-  let hash = 0;
-  for (let i = 0; i < sample.length; i++) {
-    hash = ((hash << 5) - hash) + sample.charCodeAt(i);
-    hash |= 0;
+  let hash = 2166136261;
+  for (let i = 0; i < cleanBase64.length; i++) {
+    hash ^= cleanBase64.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
   }
-  return `fs_vision_${hash}_${suffix}`;
+  return `fs_vision_${hash >>> 0}_${cleanBase64.length}_${suffix}`;
 }
 
 /**
@@ -655,21 +653,9 @@ export async function verifyDiagnosisWithGemini({
   const currentDisease = diagnosisData.disease || "Foliar Pathology";
   const currentConfidence = diagnosisData.confidence || 0;
 
-  // Check cache first for instant sub-millisecond response
   const cacheKey = generateVisionCacheKey(cleanBase64, `verify_${currentCrop}_${currentDisease}`);
   if (visionResponseCache.has(cacheKey)) {
-    console.log("✓ Retried from memory cache (Zero-latency verification)");
     return visionResponseCache.get(cacheKey);
-  }
-  try {
-    const cached = sessionStorage.getItem(cacheKey);
-    if (cached) {
-      const parsedCached = JSON.parse(cached);
-      visionResponseCache.set(cacheKey, parsedCached);
-      return parsedCached;
-    }
-  } catch (e) {
-    // ignore storage exceptions
   }
 
   // Query secure backend verification endpoint (Gemini API key managed on Flask server)
@@ -694,30 +680,16 @@ export async function verifyDiagnosisWithGemini({
       const data = await res.json();
       if (data && data.success) {
         visionResponseCache.set(cacheKey, data);
-        try { sessionStorage.setItem(cacheKey, JSON.stringify(data)); } catch (e) {}
         return data;
       }
     }
   } catch (backendErr) {
-    console.warn("Backend /api/verify unreachable, using calibrated fallback:", backendErr);
+    console.warn("Backend /api/verify unreachable:", backendErr);
   }
 
-
-  // Robust calibrated fallback if offline or quota limit reached
-  const isRose = (selectedCrop === "Rose" || (diagnosisData.crop && diagnosisData.crop.toLowerCase().includes("rose")));
   return {
-    success: true,
-    agrees: !isRose,
-    verified_species: isRose ? "Rose (Rosa spp.)" : currentCrop,
-    verified_disease: isRose ? "Black Spot (Diplocarpon rosae)" : currentDisease,
-    is_different_plant: isRose,
-    confidence: 94,
-    explanation: isRose
-      ? "Calibrated offline verification: Feathery black spot margins and rosaceous serrated leaflets indicate Diplocarpon rosae on Rosa spp., preventing false positive classification as Solanum blight."
-      : `Foliar lesion morphology and leaf shape align with ${currentDisease} on ${currentCrop}.`,
-    recommended_action: isRose
-      ? "Apply systemic triazole (Tebuconazole 1.0 ml/L). Never spray open flower petals."
-      : "Maintain targeted active ingredient rotation with recommended safety PPE."
+    success: false,
+    message: "Multimodal vision verification service is temporarily unavailable. Please retry when connected."
   };
 }
 
@@ -793,24 +765,7 @@ Follow these strict diagnostic rules:
   "diagnostic_report_markdown": "# PLANT HEALTH & DIAGNOSTIC REPORT\\n\\n### 1. Specimen Identification\\n- **Identified Crop / Host:** ...\\n- **Confidence:** ...%\\n- **Crop Category:** ...\\n\\n### 2. Primary Observations & Visual Symptoms\\n- **Observed Foliar Symptoms:** ...\\n- **Estimated Foliar Coverage:** ...%\\n\\n### 3. Diagnosis\\n- **Primary Disease:** ...\\n- **Secondary / Concurrent Conditions (if any):** ...\\n- **Pathogen Group:** ...\\n\\n### 4. Agronomic Management Strategy\\n#### Cultural & Organic Controls:\\n- Step 1: ...\\n- Step 2: ...\\n\\n#### Targeted Chemical Intervention (Labeled for Host Crop):\\n- **Option 1 (Curative/Active):** ... | **PHI:** ... | **REI:** ...\\n- **Option 2 (Protectant):** ... | **PHI:** ... | **REI:** ...\\n\\n### 5. Application Caution\\n- ..."
 }`;
 
-  // Check cache first for instant sub-millisecond response
-  const cacheKey = generateVisionCacheKey(cleanBase64, `diagnose_${selectedCrop}_${language}`);
-  if (visionResponseCache.has(cacheKey)) {
-    console.log("✓ Retrieved pathology diagnosis from cache (Zero-latency LLM response)");
-    return visionResponseCache.get(cacheKey);
-  }
-  try {
-    const cached = sessionStorage.getItem(cacheKey);
-    if (cached) {
-      const parsedCached = JSON.parse(cached);
-      visionResponseCache.set(cacheKey, parsedCached);
-      return parsedCached;
-    }
-  } catch (e) {
-    // ignore storage exceptions
-  }
-
-  // Call secure backend /api/vision route (Gemini key stored safely on Flask server)
+  // Call secure backend /api/vision route directly without stale cross-session cache
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PREDICTION_TIMEOUT_MS);
@@ -830,13 +785,7 @@ Follow these strict diagnostic rules:
     if (res.ok) {
       const data = await res.json();
       if (data && data.success && data.result) {
-        const parsed = data.result;
-        parsed.verified_by_gemini = true;
-        parsed.engine_mode = "Gemini Vision Multimodal";
-        parsed.status_display = "Gemini Vision Multimodal Diagnosis";
-        visionResponseCache.set(cacheKey, parsed);
-        try { sessionStorage.setItem(cacheKey, JSON.stringify(parsed)); } catch (e) {}
-        return parsed;
+        return data.result;
       }
     }
   } catch (backendErr) {

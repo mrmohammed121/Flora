@@ -463,12 +463,20 @@ export default function App() {
     } else if (diagnosisData) {
       setDiagnosisData(prev => {
         if (!prev) return null;
+        const rawDisease = prev.raw_disease_key || prev.disease;
+        const rawCrop = prev.raw_crop_key || prev.crop;
+        const rawSeverity = prev.raw_severity_key || prev.severity;
+        const rawStatus = prev.raw_status_key || prev.status;
         return {
           ...prev,
-          disease: getLocalizedDiseaseName(prev.raw_disease_key || prev.disease, language),
-          crop: getLocalizedCropName(prev.raw_crop_key || prev.crop, language),
-          severity: getLocalizedSeverity(prev.raw_severity_key || prev.severity, language),
-          status: getLocalizedStatus(prev.raw_status_key || prev.status, language)
+          raw_disease_key: rawDisease,
+          raw_crop_key: rawCrop,
+          raw_severity_key: rawSeverity,
+          raw_status_key: rawStatus,
+          disease: getLocalizedDiseaseName(rawDisease, language),
+          crop: getLocalizedCropName(rawCrop, language),
+          severity: getLocalizedSeverity(rawSeverity, language),
+          status: getLocalizedStatus(rawStatus, language)
         };
       });
     }
@@ -600,6 +608,7 @@ export default function App() {
       setAnalysisError(null);
       setGeminiVerification(null);
       setFieldFeedback(null);
+      setSelectedCrop('All');
       stopCamera();
       setActiveTab('upload');
       showToast(t('snapshotSuccess'));
@@ -620,6 +629,7 @@ export default function App() {
     setDiagnosisData(null);
     setGeminiVerification(null);
     setFieldFeedback(null);
+    setSelectedCrop('All');
   };
 
   // Load Authentic Photographic Sample Preset
@@ -884,6 +894,10 @@ export default function App() {
         selectedCrop,
         language
       });
+      if (!result || !result.success) {
+        showToast(result?.message || t('toastGeminiUnavailable'));
+        return;
+      }
       setGeminiVerification(result);
       if (result.agrees) {
         showToast(t('toastGeminiConfirmed'));
@@ -900,17 +914,16 @@ export default function App() {
 
   // Apply Gemini Corrected Diagnosis when botanical mismatch is detected
   const handleApplyGeminiCorrection = () => {
-    if (!geminiVerification) return;
-    const isRose = geminiVerification.verified_species?.toLowerCase().includes('rose');
-    const baseData = isRose ? SAMPLE_DATABASE.Rose_Black_Spot : diagnosisData;
+    if (!geminiVerification || !diagnosisData) return;
     const corrected = {
-      ...baseData,
-      disease: geminiVerification.verified_disease || baseData.disease,
-      crop: geminiVerification.verified_species || baseData.crop,
-      confidence: geminiVerification.confidence || 92,
+      ...diagnosisData,
+      disease: geminiVerification.verified_disease || diagnosisData.disease,
+      crop: geminiVerification.verified_species || diagnosisData.crop,
+      scientific_name: geminiVerification.verified_species || diagnosisData.scientific_name,
+      confidence: geminiVerification.confidence || diagnosisData.confidence,
       status: 'confirmed',
       status_display: 'Gemini Verified Diagnosis',
-      chemical_overview: geminiVerification.recommended_action || baseData.chemical_overview
+      chemical_overview: geminiVerification.recommended_action || diagnosisData.chemical_overview
     };
     setDiagnosisData(corrected);
     persistScan(corrected);
@@ -967,18 +980,12 @@ export default function App() {
           return;
         }
       } catch (err) {
-        console.warn("Backend clarification request failed, falling back to local database", err);
+        console.warn("Backend clarification request failed:", err);
       }
     }
 
-    // Fallback: update local diagnosis data if offline
-    if (answerValue === 'Rose') {
-      const roseData = SAMPLE_DATABASE.Rose_Black_Spot;
-      setDiagnosisData(roseData);
-      persistScan(roseData);
-    }
     setIsLoading(false);
-    showToast(t('toastBiologicalGating', { host: answerValue }));
+    showToast('⚠️ Backend server unreachable for species clarification');
   };
 
   // Generate & Download PDF Prescription Report
@@ -1001,21 +1008,24 @@ export default function App() {
 
   // Load a historic scan into the studio
   const handleSelectPastScan = (scan) => {
-    const key = scan.diseaseName ? scan.diseaseName.replace(/\s+/g, '_') : 'Early_Blight';
-    const fallbackDb = SAMPLE_DATABASE[key] || SAMPLE_DATABASE.Early_Blight;
-
-    setDiagnosisData({
-      ...fallbackDb,
-      disease: scan.diseaseName || scan.disease,
-      scientific_name: scan.scientificName || fallbackDb.scientific_name,
-      confidence: scan.confidence || fallbackDb.confidence,
-      affected_area_pct: scan.lesionArea ?? fallbackDb.affected_area_pct,
-      severity: scan.severity || fallbackDb.severity,
-      status: scan.status || fallbackDb.status,
-      chemical_overview: scan.chemicalOverview || fallbackDb.chemical_overview,
-      tank_mix: scan.tankMix || fallbackDb.tank_mix,
-      crop: scan.crop || fallbackDb.crop
-    });
+    if (scan.diagnosis && typeof scan.diagnosis === 'object') {
+      setDiagnosisData(scan.diagnosis);
+    } else {
+      const key = scan.diseaseName ? scan.diseaseName.replace(/\s+/g, '_') : '';
+      const fallbackDb = SAMPLE_DATABASE[key] || {};
+      setDiagnosisData({
+        ...fallbackDb,
+        disease: scan.diseaseName || scan.disease || 'Unknown Pathology',
+        scientific_name: scan.scientificName || fallbackDb.scientific_name || 'N/A',
+        confidence: scan.confidence ?? fallbackDb.confidence ?? 0,
+        affected_area_pct: scan.lesionArea ?? fallbackDb.affected_area_pct ?? 0,
+        severity: scan.severity || fallbackDb.severity || 'Moderate',
+        status: scan.status || fallbackDb.status || 'Infected',
+        chemical_overview: scan.chemicalOverview || fallbackDb.chemical_overview || '',
+        tank_mix: scan.tankMix || fallbackDb.tank_mix || '',
+        crop: scan.crop || fallbackDb.crop || 'Plant'
+      });
+    }
     if (scan.thumbnail) {
       setPreviewUrl(scan.thumbnail);
     }
@@ -1290,6 +1300,7 @@ export default function App() {
                         setActivePresetKey(null);
                         setGeminiVerification(null);
                         setFieldFeedback(null);
+                        setSelectedCrop('All');
                       }}
                       className="min-h-[30px] px-2 flex items-center text-rose-500 dark:text-rose-400 hover:underline active:scale-95 font-semibold cursor-pointer text-xs"
                     >
@@ -1338,42 +1349,6 @@ export default function App() {
                 )}
               </div>
             )}
-
-            {/* Species / Crop Selector */}
-            <div className="space-y-2 p-3 bg-slate-50 dark:bg-slate-850/80 rounded-xl border border-slate-200 dark:border-slate-800">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <span>🌱</span> {t('selectCropType')}
-                </label>
-              </div>
-              <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-1.5 pt-0.5">
-                {[
-                  { id: 'All', label: t('cropAll'), icon: '🌾' },
-                  { id: 'Tomato', label: t('cropTomato'), icon: '🍅' },
-                  { id: 'Potato', label: t('cropPotato'), icon: '🥔' },
-                  { id: 'Pepper', label: t('cropPepper'), icon: '🌶️' },
-                  { id: 'Cucumber', label: t('cropCucumber'), icon: '🥒' },
-                  { id: 'Rose', label: t('cropRose'), icon: '🌹' },
-                  { id: 'Citrus', label: t('cropCitrus'), icon: '🍊' },
-                  { id: 'Apple', label: t('cropApple'), icon: '🍏' },
-                  { id: 'Fruit Tree', label: t('cropFruitTree'), icon: '🌳' },
-                ].map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setSelectedCrop(c.id)}
-                    className={`min-h-[44px] py-1.5 px-1 rounded-xl text-xs font-bold transition-all flex flex-col items-center justify-center gap-0.5 border cursor-pointer active:scale-95 ${
-                      selectedCrop === c.id
-                        ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
-                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-500/50'
-                    }`}
-                  >
-                    <span className="text-sm">{c.icon}</span>
-                    <span className="text-[10px] truncate max-w-full">{c.label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
 
             {/* Primary Analyze Button */}
             <button
@@ -1924,7 +1899,7 @@ export default function App() {
                 )}
 
                 {/* Chemical Fungicides & Dilution Rates Table (Safety Gated) */}
-                {diagnosisData.chemical_treatments_allowed !== false && (diagnosisData.confidence >= 60 || diagnosisData.status === 'Healthy') ? (
+                {diagnosisData.chemical_treatments_allowed !== false && diagnosisData.status !== 'Healthy' && diagnosisData.confidence >= 50 && diagnosisData.active_ingredients?.length > 0 ? (
                   <div className="space-y-3">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {t('treatmentChemical')}
@@ -1978,8 +1953,18 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+                ) : diagnosisData.status === 'Healthy' || diagnosisData.is_healthy ? (
+                  <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-700/50 text-xs text-emerald-900 dark:text-emerald-200 space-y-1.5">
+                    <div className="flex items-center gap-2 font-bold">
+                      <span className="text-base">🌿</span>
+                      <span>Optimal Plant Health — No Chemical Spray Required</span>
+                    </div>
+                    <p className="leading-relaxed">
+                      {diagnosisData.chemical_notice || 'Foliage appears healthy with no infectious disease lesions detected. Continue routine irrigation and organic nutrition.'}
+                    </p>
+                  </div>
                 ) : (
-                  /* Gated Chemical Treatment Notice for Low-Confidence Results (Requirement 9 & 10) */
+                  /* Gated Chemical Treatment Notice for Low-Confidence / Uncertain / Non-Leaf Results */
                   <div className="p-4 rounded-xl bg-slate-100 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 space-y-2">
                     <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
                       <span className="text-base">🛡️</span>
