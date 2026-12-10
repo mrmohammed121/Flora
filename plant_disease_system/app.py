@@ -696,7 +696,8 @@ def _format_prediction_response(result: dict) -> dict:
     """Applies consistent frontend response adapters, safety gating, and structured report formatting."""
     result["disease"] = result.get("prediction", result.get("disease", ""))
     result["raw_class"] = result.get("class_key", "")
-    result["affected_area_pct"] = result.get("lesion_metrics", {}).get("affected_area_pct", result.get("affected_area_pct", 0.0))
+    lesion_pct = result.get("lesion_metrics", {}).get("affected_area_pct", result.get("affected_area_pct"))
+    result["affected_area_pct"] = lesion_pct
 
     chem_remedies = result.get("chemical_remedies", [])
     active_ingredients = []
@@ -762,8 +763,86 @@ def _format_prediction_response(result: dict) -> dict:
             "phi_summary": "Strictly observe Pre-Harvest Interval (PHI) on pesticide label before picking produce.",
         }
 
-    if not result.get("diagnostic_report_markdown"):
+    is_unreliable = (
+        result.get("status")
+        in (
+            "uncertain",
+            "unrecognized_species",
+            "unsupported_species",
+            "insufficient_quality",
+            "non_plant",
+            "leaf_required",
+            "identification_only",
+        )
+        or not result.get("diagnosis_performed", True)
+        or bool(result.get("unsupported"))
+        or bool(result.get("is_ood"))
+    )
+    if is_unreliable:
+        result["diagnostic_report_markdown"] = None
+    elif not result.get("diagnostic_report_markdown"):
         result["diagnostic_report_markdown"] = _build_diagnostic_report_markdown(result)
+
+    # Consistent two-stage nested contract alongside existing flat/legacy keys
+    host_info = result.get("botanical_host") or {}
+    va = result.get("visual_analysis") or {}
+    raw_plant_conf = host_info.get("confidence_percent")
+    raw_diag_conf = result.get("confidence_percent", result.get("confidence"))
+    is_supported = not bool(
+        result.get("is_ood", False)
+        or result.get("unsupported", False)
+        or result.get("status")
+        in (
+            "unrecognized_species",
+            "unsupported_species",
+            "insufficient_quality",
+            "non_plant",
+            "identification_only",
+        )
+    )
+    st = result.get("status")
+    if result.get("is_healthy") or st == "Healthy":
+        norm_diag_status = "healthy"
+    elif st in ("non_plant", "leaf_required", "identification_only"):
+        norm_diag_status = st
+    elif st == "unsupported_species":
+        norm_diag_status = "unsupported"
+    elif st in ("uncertain", "unrecognized_species", "insufficient_quality") or result.get("unsupported"):
+        norm_diag_status = "uncertain"
+    else:
+        norm_diag_status = "diseased"
+
+    result["success"] = st != "error"
+    result["plant"] = {
+        "name": result.get("crop") or "Unknown",
+        "scientific_name": host_info.get("botanical_name") or result.get("scientific_name") or "Unconfirmed",
+        "category": va.get("plant_category") or host_info.get("category") or "Plant Specimen",
+        "content_type": va.get("image_content_type") or ("leaf" if result.get("is_leaf", True) else "non_plant"),
+        "confidence": round(float(raw_plant_conf) / 100.0, 4) if raw_plant_conf is not None else None,
+        "uncertainty": va.get("identification_uncertainty") or host_info.get("uncertainty"),
+        "source": va.get("identification_source") or host_info.get("source") or "MobileNetV3-Small",
+        "supported": is_supported,
+    }
+    result["diagnosis"] = {
+        "performed": bool(result.get("diagnosis_performed", False)),
+        "disease": result.get("disease") or result.get("prediction") or "Not Assessed",
+        "confidence": round(float(raw_diag_conf) / 100.0, 4) if raw_diag_conf is not None else None,
+        "confidence_source": result.get("confidence_source", "pytorch_mobilenetv3"),
+        "status": norm_diag_status,
+    }
+    result["report"] = (
+        {
+            "description": result.get("description") or "Information unavailable",
+            "symptoms": result.get("symptoms") or [],
+            "treatment": (
+                [r.get("name") for r in active_ingredients if r.get("name")]
+                or (result.get("organic_remedies") or [])
+            ),
+            "prevention": result.get("prevention") or result.get("cultural_management") or [],
+        }
+        if not is_unreliable
+        else None
+    )
     return result
 
 
@@ -822,7 +901,9 @@ def predict():
         )
 
         if "error" in result and result.get("status") == "error":
-            code = 400 if "Invalid image upload" in result.get("error", "") else 500
+            err_lower = result.get("error", "").lower()
+            code = 400 if "invalid image" in err_lower else (503 if "not ready" in err_lower else 500)
+            result["success"] = False
             return jsonify(result), code
 
         return jsonify(_format_prediction_response(result)), 200
@@ -831,6 +912,7 @@ def predict():
         import traceback
         traceback.print_exc()
         return jsonify({
+            "success": False,
             "error": f"Prediction failed: {str(e)}",
             "status": "error"
         }), 500
@@ -1146,17 +1228,17 @@ def api_verify():
     current_confidence = diagnosis_data.get("confidence", 0)
 
     prompt = (
-        f"You are a Senior Botanical Pathologist verifying a preliminary plant disease scan.\n"
-        f"The preliminary diagnosis flagged this image as:\n"
+        f"You are a Senior Botanist & Plant Pathologist performing visual verification on an uploaded image.\n"
+        f"The system preliminary assessment reported:\n"
         f"- Plant Species: {current_crop}\n"
-        f"- Detected Condition: {current_disease}\n"
-        f"- Model Confidence: {current_confidence}%\n\n"
-        f"Inspect the leaf in this photo carefully and independently:\n"
-        f"1. Identify the actual plant species (e.g., Rose, Tomato, Mango, Neem, Apple, Citrus, Potato, Pepper, Cucumber, or Unknown).\n"
-        f"2. Identify whether it is healthy or has a specific disease.\n"
-        f"3. Set agrees=true ONLY if both the species and condition match what is actually visible in the photo.\n\n"
-        f"Respond in strict JSON format matching this schema:\n"
-        f'{{"agrees": true, "verified_species": "...", "verified_disease": "...", "is_different_plant": false, "confidence": 85, "explanation": "...", "recommended_action": "..."}}'
+        f"- Reported Result: {current_disease}\n\n"
+        f"Inspect THIS actual image independently:\n"
+        f"1. Identify what is shown (leaf, tree, flower, fruit, vegetable, whole_plant, non_plant, or uncertain).\n"
+        f"2. Identify the actual plant species (e.g., Mango, Citrus, Rose, Hibiscus, Tomato, Potato, Neem, or Unknown Plant / No Plant Detected).\n"
+        f"3. Only report a disease if a diagnostic leaf with clear symptoms (or healthy leaf) is visible; if it is a tree or flower bloom, state that a close-up leaf photo is needed.\n"
+        f"4. Set agrees=true ONLY if the visible species and finding genuinely match the preliminary report.\n\n"
+        f"Respond in strict JSON format matching this schema (do not invent calibrated numerical probabilities):\n"
+        f'{{"agrees": true, "image_content_type": "leaf", "verified_species": "...", "verified_disease": "...", "is_different_plant": false, "uncertainty": "low", "explanation": "...", "recommended_action": "..."}}'
     )
 
     contents = [{

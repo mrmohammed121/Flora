@@ -105,7 +105,7 @@ export const translations = {
     "toastFieldConfirmationRecorded": "✓ Field confirmation recorded. Thank you for validating!",
     "defaultOrganicRemedy": "Apply registered bio-fungicides (e.g. Bacillus subtilis) or neem formulation.",
     "defaultCulturalRemedy": "Prune symptomatic lower leaves, improve air ventilation, avoid overhead watering, and disinfect tools.",
-    "loadingAnalyzingFoliar": "Analyzing Foliar Pathology…",
+    "loadingAnalyzingFoliar": "Analyzing uploaded plant...",
     "loadingEvaluatingHSV": "Evaluating HSV color space & retrieving chemical prescription plan",
     "loadingServerHint": "The free analysis server may be waking up — the first scan can take about a minute. Please wait…",
     "loadingCancel": "Cancel",

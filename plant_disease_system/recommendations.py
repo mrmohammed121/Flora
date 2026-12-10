@@ -11,9 +11,9 @@ Manages:
 import os
 import json
 
-HIGH_CONFIDENCE_THRESHOLD = 0.75     # >= 75%: Confirmed
-MODERATE_CONFIDENCE_THRESHOLD = 0.50 # >= 50%: Likely
-                                     # < 50%: Uncertain (Triggers low-confidence alert & suppresses chemicals)
+HIGH_CONFIDENCE_THRESHOLD = 0.80     # >= 80%: Confirmed (Validation split >=80% achieved 96.7% accuracy)
+MODERATE_CONFIDENCE_THRESHOLD = 0.65 # >= 65%: Likely (Validation split <65% accuracy drops to 26.7%)
+                                     # < 65%: Uncertain (Triggers low-confidence alert & suppresses chemicals)
 
 DISEASE_DB_PATH = os.path.join(os.path.dirname(__file__), "diseases.json")
 
@@ -280,10 +280,10 @@ def get_recommendations(
         status_display = "Uncertain prediction – please upload a clearer leaf image"
         safety_message = (
             f"Uncertain prediction – please upload a clearer leaf image. "
-            f"Model confidence ({confidence * 100:.1f}%) is below the reliable diagnostic threshold (50%)."
+            f"Model confidence ({confidence * 100:.1f}%) is below the validation-calibrated diagnostic threshold (65%)."
         )
 
-    # 3. Chemical Treatments Gating (<50% confidence withheld)
+    # 3. Chemical Treatments Gating (<65% confidence withheld)
     chemical_treatments_allowed = not is_healthy and (status_code in ["confirmed", "likely"])
     chemical_notice = None
     chem_list = info.get("chemical_remedies", []) if chemical_treatments_allowed else []
@@ -297,9 +297,9 @@ def get_recommendations(
     elif status_code == "uncertain":
         chemical_treatments_allowed = False
         chemical_notice = (
-            "Chemical treatments are suppressed due to uncertain prediction confidence (<50%). "
+            "Chemical treatments are suppressed due to uncertain prediction confidence (<65%). "
             "To prevent inappropriate pesticide usage, FloraScan AI requires a confirmed or likely "
-            "diagnosis (>=50%) before recommending chemical controls. Please upload a clearer leaf image."
+            "diagnosis (>=65%) before recommending chemical controls. Please upload a clearer leaf image."
         )
         chemical_overview = chemical_notice
     elif chem_list:

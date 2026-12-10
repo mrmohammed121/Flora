@@ -20,10 +20,10 @@ import requests
 # Reuse persistent TCP/TLS session for fast Gemini API calls
 _HTTP_SESSION = requests.Session()
 
-# Verified fast Gemini endpoints ordered by lowest latency
+# Verified fast Gemini endpoints ordered by lowest empirical latency
 DEFAULT_GEMINI_MODELS = [
-    "gemini-3.1-flash-lite",
     "gemini-flash-lite-latest",
+    "gemini-3.1-flash-lite",
     "gemini-3.1-flash-lite-preview",
 ]
 
@@ -110,8 +110,8 @@ def _extract_json_object(raw_text: str):
     return None
 
 
-def _encode_bgr_for_vision(cv_bgr, max_dim=384, jpeg_quality=78):
-    """Resizes and encodes an OpenCV BGR image to base64 JPEG for fast multimodal inference."""
+def _encode_bgr_for_vision(cv_bgr, max_dim=512, jpeg_quality=82):
+    """Resizes and encodes an OpenCV BGR image to base64 JPEG for crisp multimodal visual analysis."""
     h, w = cv_bgr.shape[:2]
     if max(h, w) > max_dim:
         scale = max_dim / float(max(h, w))
@@ -127,12 +127,28 @@ def _encode_bgr_for_vision(cv_bgr, max_dim=384, jpeg_quality=78):
     return base64.b64encode(buf.tobytes()).decode("utf-8")
 
 
+_VALID_CONTENT_TYPES = {
+    "leaf",
+    "tree",
+    "flower",
+    "fruit",
+    "vegetable",
+    "whole_plant",
+    "multiple_plants",
+    "non_plant",
+    "uncertain",
+}
+
+_VALID_PLANT_DETECTED = {"yes", "no", "uncertain"}
+_VALID_UNCERTAINTY = {"low", "moderate", "high"}
+
+
 def identify_plant_and_disease_with_vision(cv_bgr, crop_hint=None, status_out=None):
     """
-    Independently identifies the uploaded leaf's plant species (Task 1) and
-    evaluates foliar health / disease (Task 2) using multimodal vision.
+    Stage A Visual Content Understanding & Botanical Plant Identification via Gemini Vision.
 
-    Returns a normalized dict on success, or None if Vision is unavailable/unconfigured.
+    Does NOT invent calibrated confidence percentages and does NOT assume every image is a leaf.
+    Returns structured visual understanding metadata, or None if Vision is unavailable.
     """
     def _set_status(code):
         if isinstance(status_out, dict):
@@ -144,62 +160,64 @@ def identify_plant_and_disease_with_vision(cv_bgr, crop_hint=None, status_out=No
 
     img_b64 = _encode_bgr_for_vision(cv_bgr)
     hint_line = (
-        f"Optional user-provided crop hint (treat ONLY as a hint, override if the image clearly shows another plant): {crop_hint}."
+        f"Optional user-selected crop filter (IGNORE if the photo clearly shows something else): {crop_hint}."
         if crop_hint and crop_hint.lower() not in ("all", "any", "unknown", "")
-        else "No plant species was pre-selected by the user. Identify the plant strictly from the image."
+        else "No plant filter was assumed. Analyze strictly what is visually present in this uploaded image."
     )
 
-    prompt = f"""You are a senior botanical taxonomist and plant pathologist analyzing an uploaded image.
+    prompt = f"""You are a senior botanist, agricultural vision specialist, and plant pathologist analyzing an uploaded photograph.
 {hint_line}
 
-Perform two separate, honest visual tasks on THIS exact image:
+Inspect THIS exact image honestly before making any claim:
 
-TASK 1 — PLANT SPECIES IDENTIFICATION:
-- First verify whether the image actually shows real plant leaf foliage (`is_plant_leaf`). Set `is_plant_leaf: false` for cars, humans, animals, text/documents, tools, pure soil, rocks, sky, buildings, food dishes, or non-plant scenes.
-- Check if the image is too blurry, dark, overexposed, or distant to inspect (`is_blurry_or_unusable`).
-- Check if multiple unrelated plant species fill the frame making single-species identification ambiguous (`multiple_plants_detected`).
-- Identify the actual plant species visible (e.g., Rose, Tomato, Potato, Bell Pepper, Mango, Neem, Cucumber, Apple, Citrus/Lemon/Orange, Hibiscus, Banana, Papaya, Guava, Coconut, Rice, Wheat, Cotton, Grape, etc.).
-- DO NOT guess "Rose" unless the leaf genuinely exhibits Rose (Rosa spp.) morphology (compound serrated leaflets).
-- If the species cannot be visually determined reliably, set `plant_confidence` below 50 and `plant_common_name` to "Unknown Plant" (and `plant_scientific_name` to "Unconfirmed").
+STEP 1 — VISUAL CONTENT ANALYSIS (Never assume the image is a leaf):
+- Determine what the image primarily depicts (`image_content_type`):
+  * "leaf": close-up or clearly inspectable individual plant leaf / leaves
+  * "tree": whole tree or distant tree canopy/trunk view
+  * "flower": blossom / flower bloom (petals, corolla, stamens)
+  * "fruit": fruit or pod specimen
+  * "vegetable": harvested or whole edible vegetable / tuber / root
+  * "whole_plant": potted plant, shrub, seedling, or full crop stand
+  * "multiple_plants": two or more unrelated plant species filling the frame
+  * "non_plant": car, building, person, animal, text, screen, soil/rocks without a plant, or non-botanical scene
+  * "uncertain": too dark, out of focus, or visually ambiguous
+- Set `plant_detected` to:
+  * "no" if `image_content_type` is "non_plant"
+  * "uncertain" if blurred/occluded/too ambiguous to tell whether or what plant is shown
+  * "yes" ONLY when a real botanical specimen is clearly visible
 
-TASK 2 — LEAF SYMPTOM & DISEASE CLASSIFICATION:
-- Inspect the leaf surface carefully for healthy chlorophyll vs fungal, bacterial, viral, oomycete, or pest symptoms (spots, concentric rings, feathery black margins, powdery white coating, angular water-soaked patches, yellow mottling, anthracnose necrosis, rust pustules, curl, etc.).
-- If the leaf looks healthy with no clear pathology, set `is_healthy: true`, `disease_name: "Healthy <Plant>"` (e.g., "Healthy Mango", "Healthy Tomato", "Healthy Rose"), `disease_scientific_name: "N/A"`, and `chemical_remedies: []`.
-- If symptoms are unclear or too ambiguous, set `disease_confidence` below 50, `disease_name: "Disease not confidently detected"`, and `chemical_remedies: []`.
-- ONLY include `chemical_remedies` when `is_plant_leaf == true`, `is_healthy == false`, `plant_confidence >= 50`, AND `disease_confidence >= 50`. Always include appropriate PHI (days) and REI (hours) for edible crops (or "None (Ornamental)" / "None (Non-food tree)" when non-edible).
+STEP 2 — HONEST PLANT IDENTIFICATION & UNCERTAINTY:
+- If `plant_detected` is "no": set `plant_common_name: "N/A"`, `plant_scientific_name: "N/A"`, `plant_category: "Non-Plant"`, `identification_uncertainty: "low"`, `suitable_for_disease_diagnosis: false`.
+- If a plant IS visible:
+  * State `plant_common_name` (e.g. Mango, Citrus, Tomato, Potato, Bell Pepper, Rose, Hibiscus, Neem, Cucumber, Coconut, Banana, etc.) and `plant_scientific_name` (e.g. Mangifera indica, Solanum lycopersicum, Rosa spp., Hibiscus rosa-sinensis) ONLY if distinguishing visual traits (leaf margin, venation, flower anatomy, fruit, bark/canopy architecture) actually support it.
+  * If distant, blurry, or lacking distinguishing traits, set `plant_detected: "uncertain"`, `plant_common_name: "Unknown Plant"`, `plant_scientific_name: "Unconfirmed"`, `identification_uncertainty: "high"`. Do NOT guess random species like Hollyhock or Rose unless clearly supported.
+  * Classify `plant_category` naturally (e.g. "Fruit Tree", "Vegetable Crop", "Ornamental Flower", "Ornamental Shrub", "Medicinal Tree", "Field Crop", "Non-Plant", "Unconfirmed").
+  * Describe actual `visible_characteristics` seen in this specific photo.
+  * Rate `identification_uncertainty` as "low", "moderate", or "high" with a short `uncertainty_reason`. Do NOT output numerical percentage probabilities.
+
+STEP 3 — DISEASE DIAGNOSIS SUITABILITY GATE (Mode 2 Readiness):
+- Set `suitable_for_disease_diagnosis: true` ONLY when BOTH:
+  1. `image_content_type` is "leaf" (or foliage is clearly photographed close-up enough to examine spots, lesions, chlorosis, or healthy lamina), AND
+  2. `is_blurry_or_unusable` is false and lighting/focus allow reliable symptom inspection.
+- Set `suitable_for_disease_diagnosis: false` if the image shows a distant whole tree (`"tree"`), a flower without diagnostic foliage (`"flower"`), a fruit/vegetable alone, multiple unrelated plants, a non-plant object, or blurry/dark imagery, and explain clearly in `suitability_reason` (e.g. requesting a close-up leaf photo for disease diagnosis).
+- Observe `is_healthy` and `observed_symptoms` ONLY when `suitable_for_disease_diagnosis` is true; otherwise set `is_healthy: false`, `disease_observation: "Not assessed — close-up leaf image required"`, and `observed_symptoms: []`.
 
 Respond ONLY with a valid JSON object matching this exact schema:
 {{
-  "is_plant_leaf": true,
+  "image_content_type": "leaf | tree | flower | fruit | vegetable | whole_plant | multiple_plants | non_plant | uncertain",
+  "plant_detected": "yes | no | uncertain",
+  "plant_common_name": "Common species name or Unknown Plant or N/A",
+  "plant_scientific_name": "Binomial Latin name or Unconfirmed or N/A",
+  "plant_category": "Fruit Tree | Vegetable Crop | Ornamental Flower | Ornamental Plant | Medicinal Tree | Field Crop | Non-Plant | Unconfirmed",
+  "visible_characteristics": "1-2 concise sentences describing what is visibly in the image",
+  "identification_uncertainty": "low | moderate | high",
+  "uncertainty_reason": "Concise explanation of visual cues or any ambiguity",
+  "suitable_for_disease_diagnosis": false,
+  "suitability_reason": "Why the image is or is not suitable for leaf disease diagnosis",
   "is_blurry_or_unusable": false,
-  "multiple_plants_detected": false,
-  "plant_common_name": "Common name (e.g. Mango, Neem, Tomato, Rose, Apple, Unknown Plant)",
-  "plant_scientific_name": "Botanical binomial (e.g. Mangifera indica, Azadirachta indica, or Unconfirmed)",
-  "plant_family": "Botanical family (e.g. Anacardiaceae, Meliaceae, Solanaceae, Rosaceae)",
-  "plant_category": "FOOD_CROP | PERENNIAL_ORCHARD | ORNAMENTAL | MEDICINAL_TREE | NON_AGRICULTURAL",
-  "plant_confidence": 0.0,
   "is_healthy": false,
-  "disease_name": "Specific disease name, Healthy <Plant>, or Disease not confidently detected",
-  "disease_scientific_name": "Pathogen Latin name or N/A",
-  "disease_confidence": 0.0,
-  "description": "Concise 1-sentence summary of visual features in this image.",
-  "observed_symptoms": ["Visual symptom 1", "Visual symptom 2"],
-  "possible_causes": "Causal pathogen or environmental triggers",
-  "cultural_management": ["Cultural step 1", "Cultural step 2"],
-  "organic_remedies": ["Organic remedy 1", "Organic remedy 2"],
-  "chemical_overview": "Concise chemical strategy or why no chemicals are needed.",
-  "tank_mix": "Practical tank mix note or No spray required",
-  "chemical_remedies": [
-    {{
-      "name": "Active ingredient",
-      "frac_group": "FRAC group",
-      "dosage_knapsack": "e.g. 2.0 g per 1 L water",
-      "dosage_broadcast": "e.g. 1.5 kg/ha",
-      "phi": "e.g. 7 days",
-      "rei": "e.g. 12 hours",
-      "role": "Mode of action"
-    }}
-  ]
+  "disease_observation": "Concise visible symptom or Healthy state, or 'Not assessed'",
+  "observed_symptoms": []
 }}"""
 
     contents = [
@@ -215,7 +233,7 @@ Respond ONLY with a valid JSON object matching this exact schema:
     reply, err = call_gemini_generate(
         contents,
         response_mime_type="application/json",
-        timeout=10,
+        timeout=12,
     )
     if not reply:
         print(f"[VisionIdentifier] Gemini unavailable: {err}")
@@ -228,37 +246,56 @@ Respond ONLY with a valid JSON object matching this exact schema:
         _set_status("gemini_parse_error")
         return None
 
-    # Normalize numeric confidence scales (accept 0-1 or 0-100)
-    def _norm_conf(val, default=0.0):
-        try:
-            num = float(val)
-        except Exception:
-            return default
-        if 0.0 < num <= 1.0:
-            num *= 100.0
-        return round(max(0.0, min(99.9, num)), 2)
+    ctype = str(parsed.get("image_content_type") or "uncertain").strip().lower()
+    if ctype not in _VALID_CONTENT_TYPES:
+        ctype = "uncertain"
 
-    parsed["plant_confidence"] = _norm_conf(parsed.get("plant_confidence"), 0.0)
-    parsed["disease_confidence"] = _norm_conf(parsed.get("disease_confidence"), 0.0)
-    parsed["is_plant_leaf"] = bool(parsed.get("is_plant_leaf", True))
-    parsed["is_blurry_or_unusable"] = bool(parsed.get("is_blurry_or_unusable", False))
-    parsed["multiple_plants_detected"] = bool(parsed.get("multiple_plants_detected", False))
-    parsed["is_healthy"] = bool(parsed.get("is_healthy", False))
+    p_det = str(parsed.get("plant_detected") or "uncertain").strip().lower()
+    if p_det not in _VALID_PLANT_DETECTED:
+        p_det = "no" if ctype == "non_plant" else "uncertain"
+
+    unc = str(parsed.get("identification_uncertainty") or "high").strip().lower()
+    if unc not in _VALID_UNCERTAINTY:
+        unc = "high"
+
+    # Normalize strict consistency across flags
+    is_blurry = bool(parsed.get("is_blurry_or_unusable", False))
+    suitable = bool(parsed.get("suitable_for_disease_diagnosis", False))
+    if ctype in ("tree", "flower", "fruit", "vegetable", "multiple_plants", "non_plant", "uncertain") or p_det != "yes" or is_blurry:
+        if ctype in ("non_plant", "multiple_plants", "uncertain", "tree", "flower") or p_det != "yes" or is_blurry:
+            suitable = False
+
+    symptoms_raw = parsed.get("observed_symptoms")
+    if not isinstance(symptoms_raw, list):
+        symptoms_raw = []
+
     _set_status("gemini_ok")
-    return parsed
+    return {
+        "image_content_type": ctype,
+        "plant_detected": p_det,
+        "plant_common_name": str(parsed.get("plant_common_name") or ("N/A" if p_det == "no" else "Unknown Plant")).strip(),
+        "plant_scientific_name": str(parsed.get("plant_scientific_name") or ("N/A" if p_det == "no" else "Unconfirmed")).strip(),
+        "plant_category": str(parsed.get("plant_category") or ("Non-Plant" if p_det == "no" else "Plant Specimen")).strip(),
+        "visible_characteristics": str(parsed.get("visible_characteristics") or "").strip(),
+        "identification_uncertainty": unc,
+        "uncertainty_reason": str(parsed.get("uncertainty_reason") or "").strip(),
+        "suitable_for_disease_diagnosis": suitable,
+        "suitability_reason": str(parsed.get("suitability_reason") or "").strip(),
+        "is_blurry_or_unusable": is_blurry,
+        "is_healthy": bool(parsed.get("is_healthy", False)) if suitable else False,
+        "disease_observation": str(parsed.get("disease_observation") or "Not assessed").strip(),
+        "observed_symptoms": [str(s).strip() for s in symptoms_raw if str(s).strip()],
+        # Derived compatibility fields
+        "is_plant_leaf": ctype == "leaf" and p_det == "yes",
+        "multiple_plants_detected": ctype == "multiple_plants",
+    }
 
 
-def map_vision_to_known_class(plant_name: str, disease_name: str, is_healthy: bool, available_classes: list):
-    """
-    Checks whether a Vision-identified (plant, disease) pair cleanly corresponds
-    to one of the 17 curated classes in diseases.json. Returns the class key or None.
-    """
-    if not plant_name or not available_classes:
+def resolve_supported_host(plant_name: str):
+    """Maps a Stage-A identified plant name to one of the 6 trained disease-model hosts, or None if unsupported."""
+    if not plant_name:
         return None
-
     p_low = plant_name.strip().lower()
-    d_low = (disease_name or "").strip().lower()
-
     host_aliases = {
         "apple": "Apple",
         "malus": "Apple",
@@ -276,12 +313,22 @@ def map_vision_to_known_class(plant_name: str, disease_name: str, is_healthy: bo
         "rosa": "Rose",
         "tomato": "Tomato",
     }
-
-    matched_host = None
     for alias, canonical in host_aliases.items():
         if alias in p_low:
-            matched_host = canonical
-            break
+            return canonical
+    return None
+
+
+def map_vision_to_known_class(plant_name: str, disease_name: str, is_healthy: bool, available_classes: list):
+    """
+    Checks whether a Vision-identified (plant, disease) pair cleanly corresponds
+    to one of the 17 curated classes in diseases.json. Returns the class key or None.
+    """
+    if not plant_name or not available_classes:
+        return None
+
+    matched_host = resolve_supported_host(plant_name)
+    d_low = (disease_name or "").strip().lower()
 
     if not matched_host:
         return None

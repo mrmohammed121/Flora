@@ -101,8 +101,8 @@ function createOpenCVOverlay(baseImage) {
  * @param {Object} options
  */
 export async function generatePdfReport(diagnosisData, previewUrl, options = {}) {
-  if (!diagnosisData) {
-    throw new Error('No diagnosis data provided for PDF generation');
+  if (!diagnosisData || diagnosisData.diagnosis_performed === false || diagnosisData.unsupported) {
+    throw new Error('Diagnostic PDF is only available after a verified Mode 2 leaf disease diagnosis');
   }
 
   const doc = new jsPDF({
@@ -203,20 +203,20 @@ export async function generatePdfReport(diagnosisData, previewUrl, options = {})
     doc.text('PRIMARY PATHOLOGY DIAGNOSIS', infoX + 4, currentY + 8);
 
     doc.setTextColor(15, 23, 42);
-    doc.setFontSize(13);
-    doc.text(diagnosisData.disease || 'Plant Leaf Infection', infoX + 4, currentY + 16);
+    doc.setFontSize(11);
+    doc.text(`${diagnosisData.crop || 'Plant'}: ${diagnosisData.disease || 'Unknown'}`, infoX + 4, currentY + 15);
 
     doc.setTextColor(100, 116, 139);
     doc.setFontSize(8.5);
     doc.setFont('helvetica', 'italic');
-    doc.text(diagnosisData.scientific_name || 'Botanical Pathogen Specimen', infoX + 4, currentY + 22);
+    doc.text(diagnosisData.scientific_name || 'N/A', infoX + 4, currentY + 22);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(51, 65, 85);
-    doc.text(`Severity Level: ${diagnosisData.severity || 'Moderate'}`, infoX + 4, currentY + 30);
-    doc.text(`Affected Surface: ${diagnosisData.affected_area_pct ?? 0}%`, infoX + 4, currentY + 36);
-    doc.text(`Confidence Match: ${diagnosisData.confidence ?? 95}%`, infoX + 4, currentY + 42);
+    doc.text(`Severity Level: ${diagnosisData.severity || 'Unknown'}`, infoX + 4, currentY + 30);
+    doc.text(`Affected Surface: ${diagnosisData.affected_area_pct ?? 'Not Assessed'}%`, infoX + 4, currentY + 36);
+    doc.text(`Confidence Match: ${diagnosisData.confidence != null ? `${diagnosisData.confidence}%` : 'Not Scored'}`, infoX + 4, currentY + 42);
 
     currentY += imgHeight + 14;
   }
@@ -264,24 +264,31 @@ export async function generatePdfReport(diagnosisData, previewUrl, options = {})
   doc.text('2. Chemical Fungicide Formulations & Dilution Protocols', margin, currentY);
   currentY += 3;
 
-  const chemicalRows = (diagnosisData.active_ingredients || []).map((chem) => [
-    chem.name,
-    chem.frac_group || 'FRAC Group',
-    chem.dosage_knapsack || '2.0 g/L',
-    chem.dosage_broadcast || '2.0 kg/ha',
-    chem.phi || '0 days',
-    chem.rei || '12 hrs'
-  ]);
+  const isChemAllowed =
+    diagnosisData.chemical_treatments_allowed !== false &&
+    diagnosisData.status !== 'Healthy' &&
+    diagnosisData.status !== 'uncertain' &&
+    !diagnosisData.unsupported &&
+    diagnosisData.is_leaf !== false;
+
+  const chemicalRows = isChemAllowed
+    ? (diagnosisData.active_ingredients || diagnosisData.chemical_remedies || []).map((chem) => [
+        chem.name || 'Unspecified',
+        chem.frac_group || 'N/A',
+        chem.dosage_knapsack || 'Follow product label',
+        chem.dosage_broadcast || 'Follow product label',
+        chem.phi || 'Check label',
+        chem.rei || 'Check label'
+      ])
+    : [];
 
   if (chemicalRows.length === 0) {
-    chemicalRows.push([
-      'Standard Multi-site Contact Protectant (e.g., Mancozeb / Copper Hydroxide)',
-      'FRAC M01 / M03',
-      '2.0 – 2.5 g per 1 L',
-      '2.0 kg/ha',
-      '3 – 7 days',
-      '24 hrs'
-    ]);
+    const noticeMsg =
+      diagnosisData.status === 'Healthy' || diagnosisData.is_healthy
+        ? 'No chemical fungicides required — Healthy foliage.'
+        : diagnosisData.chemical_notice ||
+          'Specific chemical treatment requires verification with a qualified agricultural expert and local product-label guidance.';
+    chemicalRows.push([noticeMsg, '—', '—', '—', '—', '—']);
   }
 
   autoTable(doc, {

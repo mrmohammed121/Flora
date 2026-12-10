@@ -739,9 +739,24 @@ export default function App() {
   const handleSelectPreset = handlePresetSelect;
 
 
+  const isDiagnosticReportEligible = (data) => {
+    if (!data) return false;
+    if (data.diagnosis_performed === false || data.unsupported || data.is_leaf === false) return false;
+    const blockedStatuses = [
+      'insufficient_quality',
+      'unrecognized_species',
+      'unsupported_species',
+      'uncertain',
+      'non_plant',
+      'leaf_required',
+      'identification_only'
+    ];
+    return !blockedStatuses.includes(data.status) && !blockedStatuses.includes(data.status_code);
+  };
+
   // Persist scan record to local scan history storage and Neon PostgreSQL cloud database
   const persistScan = (resultData, thumb = previewUrl) => {
-    if (!resultData || !resultData.disease) return;
+    if (!isDiagnosticReportEligible(resultData) || !resultData.disease) return;
     const scanRecord = {
       id: `scan_${Date.now()}`,
       timestamp: new Date().toISOString(),
@@ -968,16 +983,18 @@ export default function App() {
 
         if (data.status === 'insufficient_quality') {
           showToast(t('toastQualityInsufficient'));
-        } else if (data.status === 'uncertain') {
-          showToast(t('toastLowConfidence'));
-        } else if (data.status === 'unrecognized_species' || data.is_leaf === false) {
-          showToast('Non-leaf / Unrecognized plant detected');
+        } else if (data.status === 'non_plant' || data.status === 'unrecognized_species' || data.is_leaf === false && data.visual_analysis?.plant_detected === 'no') {
+          showToast('No identifiable plant detected');
+        } else if (data.status === 'leaf_required' || data.status === 'identification_only') {
+          showToast('Plant identified — upload a leaf close-up for disease diagnosis');
+        } else if (data.status === 'uncertain' || data.status === 'unsupported_species') {
+          showToast(data.status === 'unsupported_species' ? 'Plant identified — disease diagnosis unavailable' : t('toastLowConfidence'));
         } else {
           showToast(t('toastDiagnosisComplete', { ms: tTotal }));
         }
 
         setDiagnosisData(data);
-        if (data.status !== 'insufficient_quality' && data.status !== 'unrecognized_species' && data.is_leaf !== false) {
+        if (isDiagnosticReportEligible(data)) {
           persistScan(data);
         }
         setIsLoading(false);
@@ -1603,28 +1620,32 @@ export default function App() {
                       <span>{isVerifyingWithGemini ? t('verifyingGemini') : (t('verifyGeminiBtn') || 'Verify with vision only')}</span>
                     </button>
 
-                    {/* Download Prescription PDF */}
-                    <button
-                      type="button"
-                      onClick={handleDownloadPdf}
-                      disabled={isGeneratingPdf}
-                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
-                      title="Download PDF Diagnostic Prescription"
-                    >
-                      <FileDown className="w-3.5 h-3.5 text-white" />
-                      <span>{isGeneratingPdf ? t('pdfGenerating') : t('downloadPdfBtn')}</span>
-                    </button>
+                    {/* Download Prescription PDF (gated on Mode 2 supported leaf diagnosis) */}
+                    {isDiagnosticReportEligible(diagnosisData) && (
+                      <button
+                        type="button"
+                        onClick={handleDownloadPdf}
+                        disabled={isGeneratingPdf}
+                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                        title="Download PDF Diagnostic Prescription"
+                      >
+                        <FileDown className="w-3.5 h-3.5 text-white" />
+                        <span>{isGeneratingPdf ? t('pdfGenerating') : t('downloadPdfBtn')}</span>
+                      </button>
+                    )}
 
                     {/* Tank Calculator Trigger */}
-                    <button
-                      type="button"
-                      onClick={() => setIsSprayCalcOpen(true)}
-                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-xs"
-                      title="Open Spray Tank-Mix Dosage Calculator"
-                    >
-                      <Calculator className="w-3.5 h-3.5 text-emerald-500" />
-                      <span>{t('openSprayCalc')}</span>
-                    </button>
+                    {diagnosisData.chemical_treatments_allowed !== false && isDiagnosticReportEligible(diagnosisData) && (
+                      <button
+                        type="button"
+                        onClick={() => setIsSprayCalcOpen(true)}
+                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-xs"
+                        title="Open Spray Tank-Mix Dosage Calculator"
+                      >
+                        <Calculator className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>{t('openSprayCalc')}</span>
+                      </button>
+                    )}
 
                     {/* Print Treatment Plan */}
                     <button
@@ -1790,8 +1811,12 @@ export default function App() {
                         <span className="text-base">{geminiVerification.agrees ? '✅' : '🔍'}</span>
                         <span>
                           {geminiVerification.agrees
-                            ? t('geminiVerifiedConfirmed', { confidence: geminiVerification.confidence })
-                            : t('geminiVerifiedSuggested', { confidence: geminiVerification.confidence })}
+                            ? (geminiVerification.confidence != null
+                              ? t('geminiVerifiedConfirmed', { confidence: geminiVerification.confidence })
+                              : `Visual Verification Confirmed (${geminiVerification.uncertainty || 'low'} uncertainty)`)
+                            : (geminiVerification.confidence != null
+                              ? t('geminiVerifiedSuggested', { confidence: geminiVerification.confidence })
+                              : `Visual Inspection Updated (${geminiVerification.image_content_type || 'specimen'})`)}
                         </span>
                       </div>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700">
@@ -1826,70 +1851,185 @@ export default function App() {
                   </div>
                 )}
                 
-                {/* Non-Leaf / Unrecognized Specimen Warning */}
-                {(diagnosisData.is_leaf === false || diagnosisData.status === 'unrecognized_species' || diagnosisData.status_code === 'unrecognized_species') && (
+                {/* Non-Plant Warning */}
+                {(diagnosisData.status === 'non_plant' || diagnosisData.visual_analysis?.plant_detected === 'no') && (
                   <div className="p-4 sm:p-5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/40 border-2 border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-100 space-y-3 shadow-md">
                     <div className="flex items-center gap-2 font-black text-sm sm:text-base">
                       <span className="text-2xl">🚫</span>
-                      <span>No Recognizable Plant Leaf Detected</span>
+                      <span>No identifiable plant detected. Please upload a clear plant image.</span>
                     </div>
-                    <p className="text-xs sm:text-sm leading-relaxed font-medium">
-                      {diagnosisData.safety_message || "The uploaded image does not appear to contain a recognizable plant leaf. Please upload a clear photo of an agricultural plant leaf."}
-                    </p>
+                    {diagnosisData.visual_analysis?.visible_characteristics && (
+                      <p className="text-xs sm:text-sm leading-relaxed font-medium">
+                        <strong>Visible Content:</strong> {diagnosisData.visual_analysis.visible_characteristics}
+                      </p>
+                    )}
                     <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-amber-200 dark:border-amber-800 text-xs text-slate-700 dark:text-slate-300">
-                      <strong className="block font-bold mb-1">📸 Photo Guidelines for Accurate Identification:</strong>
+                      <strong className="block font-bold mb-1">📸 Photo Guidelines:</strong>
                       <ul className="list-disc list-inside space-y-1 text-[11px]">
-                        <li>Center a single plant leaf in the frame so it fills at least 60% of the image.</li>
-                        <li>Ensure natural daylight and sharp focus on veins and surface spots.</li>
-                        <li>Avoid capturing non-plant objects, soil, tools, pets, or blurry backgrounds.</li>
+                        <li>Upload a clear photograph of a plant, tree, flower, fruit, or leaf.</li>
+                        <li>For leaf disease diagnosis, capture a well-lit close-up of a single affected leaf.</li>
+                        <li>Avoid capturing cars, buildings, documents, or non-plant objects.</li>
                       </ul>
                     </div>
                   </div>
                 )}
 
-                {/* Low-Confidence Assessment Warning */}
-                {(diagnosisData.status === 'uncertain' || (diagnosisData.confidence < 50 && diagnosisData.status !== 'Healthy' && diagnosisData.is_leaf !== false)) && (
-                  <div className="p-4 sm:p-5 rounded-2xl bg-rose-50/90 dark:bg-rose-950/40 border-2 border-rose-400 dark:border-rose-600 text-rose-950 dark:text-rose-100 space-y-2 shadow-md">
-                    <div className="flex items-center gap-2 font-black text-xs sm:text-sm">
-                      <span className="text-lg">⚠️</span>
-                      <span>Uncertain prediction – please upload a clearer leaf image</span>
+                {/* Vision vs Offline CNN Explicit Disagreement Banner */}
+                {diagnosisData.visual_analysis?.offline_vision_disagreement?.detected && (
+                  <div className="p-3.5 sm:p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100 text-xs space-y-1">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <span>⚖️</span>
+                      <span>Vision & Offline Model Comparison Notice</span>
                     </div>
-                    <p className="text-xs leading-relaxed font-medium text-rose-800 dark:text-rose-200">
-                      {diagnosisData.safety_message || "The model confidence is below the reliable diagnostic threshold (50%). Chemical prescriptions have been withheld for safety to prevent inappropriate pesticide application."}
+                    <p className="leading-relaxed opacity-90">
+                      {diagnosisData.visual_analysis.offline_vision_disagreement.message}
                     </p>
                   </div>
                 )}
-                
-                {/* Diagnosis High-Contrast Banner for Field Sunlight Readability */}
+
+                {/* Mode 1 Only / Leaf-Required / Unsupported / Uncertain Warning */}
+                {diagnosisData.status !== 'non_plant' && diagnosisData.visual_analysis?.plant_detected !== 'no' && !isDiagnosticReportEligible(diagnosisData) && (
+                  <div className={`p-4 sm:p-5 rounded-2xl border-2 space-y-2 shadow-md ${
+                    diagnosisData.status === 'leaf_required' || diagnosisData.status === 'identification_only'
+                      ? 'bg-sky-50/90 dark:bg-sky-950/40 border-sky-400 dark:border-sky-600 text-sky-950 dark:text-sky-100'
+                      : 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-400 dark:border-rose-600 text-rose-950 dark:text-rose-100'
+                  }`}>
+                    <div className="flex items-center gap-2 font-black text-xs sm:text-sm">
+                      <span className="text-lg">{diagnosisData.status === 'leaf_required' || diagnosisData.status === 'identification_only' ? '📷' : '⚠️'}</span>
+                      <span>
+                        {diagnosisData.status === 'leaf_required'
+                          ? 'Plant identified — upload a close-up leaf image to run disease diagnosis.'
+                          : diagnosisData.status === 'identification_only' || diagnosisData.status === 'unsupported_species'
+                          ? 'Plant identified, but disease diagnosis is unavailable for this species.'
+                          : 'Unable to identify this plant reliably. Please upload a clearer plant image.'}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed font-medium opacity-90">
+                      {diagnosisData.safety_message || diagnosisData.visual_analysis?.suitability_reason || "Disease diagnosis and chemical prescriptions have been withheld because this image cannot be reliably diagnosed."}
+                    </p>
+                  </div>
+                )}
+
+                {/* Diagnosis High-Contrast Banner */}
                 <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-slate-100 via-slate-50 to-emerald-50/50 dark:from-slate-850 dark:to-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between flex-wrap gap-4 shadow-xs">
                   <div>
                     <div className="flex items-center gap-2 mb-1.5 flex-wrap">
                       <span className={`text-xs font-extrabold px-3 py-1 rounded-full ${
                         diagnosisData.status === 'Healthy'
                           ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-500/30'
-                          : diagnosisData.status === 'confirmed' || diagnosisData.confidence >= 85
+                          : isDiagnosticReportEligible(diagnosisData) && (diagnosisData.status === 'confirmed' || (diagnosisData.confidence ?? 0) >= 80)
                           ? 'bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-300 dark:border-purple-500/30'
-                          : diagnosisData.status === 'likely' || diagnosisData.confidence >= 60
+                          : diagnosisData.status === 'leaf_required' || diagnosisData.status === 'identification_only' || diagnosisData.status === 'unsupported_species'
+                          ? 'bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 border border-sky-300 dark:border-sky-500/30'
+                          : diagnosisData.status === 'likely'
                           ? 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-500/30'
                           : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-400 border border-rose-300 dark:border-rose-500/30'
                       }`}>
-                        {diagnosisData.status_display || (diagnosisData.confidence >= 85 ? t('statusConfirmedDiagnosis') : diagnosisData.confidence >= 60 ? t('statusLikelyDiagnosis') : t('statusLowConfidenceAssessment'))}
+                        {diagnosisData.status_display || (diagnosisData.confidence >= 80 ? t('statusConfirmedDiagnosis') : diagnosisData.confidence >= 65 ? t('statusLikelyDiagnosis') : t('statusLowConfidenceAssessment'))}
                       </span>
-                      {diagnosisData.crop && (
+                      {diagnosisData.visual_analysis?.image_content_type && (
+                        <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700 uppercase tracking-wide">
+                          {diagnosisData.visual_analysis.image_content_type.replace('_', ' ')}
+                        </span>
+                      )}
+                      {(diagnosisData.plant?.name || diagnosisData.crop) && (
                         <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-750 text-slate-700 dark:text-slate-300">
-                          🌱 {getLocalizedCropName(diagnosisData.crop, language)}
+                          🌱 {getLocalizedCropName(diagnosisData.plant?.name || diagnosisData.crop, language)}
+                          {(diagnosisData.botanical_host?.botanical_name || diagnosisData.plant?.scientific_name) &&
+                            diagnosisData.botanical_host?.botanical_name !== 'N/A' &&
+                            diagnosisData.botanical_host?.botanical_name !== 'Unconfirmed' && (
+                              <span className="italic opacity-80 ml-1">
+                                ({diagnosisData.botanical_host?.botanical_name || diagnosisData.plant?.scientific_name})
+                              </span>
+                            )}
+                          {diagnosisData.plant?.confidence != null && (
+                            <span className="ml-1.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                              {Math.round(diagnosisData.plant.confidence * 1000) / 10}% CNN Host
+                            </span>
+                          )}
                         </span>
                       )}
                     </div>
-                    <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">{getLocalizedDiseaseName(diagnosisData.disease, language)}</h3>
-                    <p className="text-xs sm:text-sm italic font-medium text-slate-500 dark:text-slate-400 mt-0.5">{diagnosisData.scientific_name}</p>
+                    <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                      {isDiagnosticReportEligible(diagnosisData)
+                        ? getLocalizedDiseaseName(diagnosisData.disease, language)
+                        : (diagnosisData.plant?.name || diagnosisData.crop || 'Identification Summary')}
+                    </h3>
+                    <p className="text-xs sm:text-sm italic font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                      {isDiagnosticReportEligible(diagnosisData)
+                        ? diagnosisData.scientific_name
+                        : (diagnosisData.visual_analysis?.plant_category || diagnosisData.botanical_host?.category || '')}
+                    </p>
                   </div>
 
                   <div className="text-left sm:text-right bg-white dark:bg-slate-900/80 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-750">
-                    <span className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400 block leading-tight">{diagnosisData.confidence}%</span>
-                    <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">{t('statConfidence')}</span>
+                    {diagnosisData.confidence != null ? (
+                      <>
+                        <span className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400 block leading-tight">{diagnosisData.confidence}%</span>
+                        <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          PyTorch CNN Score
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-base sm:text-lg font-black uppercase text-slate-800 dark:text-slate-100 block leading-tight">
+                          {diagnosisData.visual_analysis?.identification_uncertainty
+                            ? `${diagnosisData.visual_analysis.identification_uncertainty} Uncertainty`
+                            : 'Mode 1 ID'}
+                        </span>
+                        <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          {diagnosisData.visual_analysis?.identification_source || 'Gemini Vision'}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
+
+                {/* Mode 1: Visual Content & Plant Identification Summary */}
+                {diagnosisData.visual_analysis && (
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <h4 className="font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                        <span>👁️</span> Visual Content & Plant Identification
+                      </h4>
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Source: {diagnosisData.visual_analysis.identification_source || 'Vision'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                      <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                        <span className="text-[10px] uppercase text-slate-400 block font-bold">Content Type</span>
+                        <strong className="text-slate-800 dark:text-slate-100 capitalize">
+                          {String(diagnosisData.visual_analysis.image_content_type || 'unknown').replace('_', ' ')}
+                        </strong>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                        <span className="text-[10px] uppercase text-slate-400 block font-bold">Plant Category</span>
+                        <strong className="text-slate-800 dark:text-slate-100">
+                          {diagnosisData.visual_analysis.plant_category || 'Plant Specimen'}
+                        </strong>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                        <span className="text-[10px] uppercase text-slate-400 block font-bold">Disease Diagnosis Eligible</span>
+                        <strong className={diagnosisData.visual_analysis.suitable_for_disease_diagnosis ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                          {diagnosisData.visual_analysis.suitable_for_disease_diagnosis ? 'Yes (Close-Up Leaf)' : 'Mode 1 ID Only'}
+                        </strong>
+                      </div>
+                    </div>
+                    {diagnosisData.visual_analysis.visible_characteristics && (
+                      <p className="text-slate-700 dark:text-slate-300 leading-relaxed pt-1">
+                        <strong>Observed Features:</strong> {diagnosisData.visual_analysis.visible_characteristics}
+                      </p>
+                    )}
+                    {diagnosisData.visual_analysis.uncertainty_reason && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        <strong>Uncertainty Note:</strong> {diagnosisData.visual_analysis.uncertainty_reason}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {isDiagnosticReportEligible(diagnosisData) && (<>
 
                 {/* Standardized Plant Health & Diagnostic Report Card */}
                 {diagnosisData.diagnostic_report_markdown && (
@@ -2094,7 +2234,7 @@ export default function App() {
                 </div>
 
                 {/* Chemical Fungicides & Dilution Rates Table (Safety Gated) */}
-                {diagnosisData.chemical_treatments_allowed !== false && diagnosisData.status !== 'Healthy' && diagnosisData.confidence >= 50 && (diagnosisData.active_ingredients?.length > 0 || diagnosisData.chemical_remedies?.length > 0) ? (
+                {diagnosisData.chemical_treatments_allowed !== false && diagnosisData.status !== 'Healthy' && diagnosisData.status !== 'uncertain' && !diagnosisData.unsupported && diagnosisData.confidence >= 65 && (diagnosisData.active_ingredients?.length > 0 || diagnosisData.chemical_remedies?.length > 0) ? (
                   <div className="space-y-3">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {t('treatmentChemical')}
@@ -2204,6 +2344,8 @@ export default function App() {
 
                 {/* ── Find Nearby Agrochemical Shops ── */}
                 <NearbyShopsCard diagnosisData={diagnosisData} />
+
+                </>)}
 
               </div>
 

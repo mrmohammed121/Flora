@@ -1,7 +1,7 @@
 // src/utils/geminiChat.js
 // Client interface calling secure server-side Gemini routes on the Flask backend
 
-import { API_BASE_URL, PREDICTION_TIMEOUT_MS } from "../config/api";
+import { API_BASE_URL, PREDICTION_TIMEOUT_MS, resolvePredictionBaseUrl } from "../config/api";
 
 const API_BASE = API_BASE_URL;
 
@@ -660,10 +660,11 @@ export async function verifyDiagnosisWithGemini({
 
   // Query secure backend verification endpoint (Gemini API key managed on Flask server)
   try {
+    const baseUrl = await resolvePredictionBaseUrl();
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PREDICTION_TIMEOUT_MS);
 
-    const res = await fetch(`${API_BASE_URL}/api/verify`, {
+    const res = await fetch(`${baseUrl}/api/verify`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -727,7 +728,6 @@ Follow these strict diagnostic rules:
   "scientific_name": "Scientific Latin Pathogen Name (e.g. Podosphaera xanthii, Pseudoperonospora cubensis)",
   "status": "Infected",
   "severity": "Mild / Moderate / Critical",
-  "confidence": 98.5,
   "affected_area_pct": 25.0,
   "pathogen_group": "Fungus / Oomycete / Bacteria / Viral / Physiological",
   "botanical_host": {
@@ -769,10 +769,11 @@ Follow these strict diagnostic rules:
 
   // Call secure backend /api/vision route directly without stale cross-session cache
   try {
+    const baseUrl = await resolvePredictionBaseUrl();
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-    const res = await fetch(`${API_BASE_URL}/api/vision`, {
+    const res = await fetch(`${baseUrl}/api/vision`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
