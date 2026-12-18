@@ -18,14 +18,16 @@ import cv2
 import numpy as np
 import torch
 from torchvision import transforms
-from PIL import Image
+from PIL import Image, ImageOps
 
 # ImageNet normalization standard (identical to model training)
 IMAGENET_MEAN = [0.485, 0.456, 0.406]
 IMAGENET_STD = [0.229, 0.224, 0.225]
 
-# Maximum dimension for foliar pathology analysis
+# Maximum dimension for foliar pathology analysis & decode safety bounds (prevents OOM on high-MP phone uploads)
 MAX_ANALYSIS_DIM = 512
+MAX_DECODE_PIXELS = 64_000_000
+MIN_IMAGE_DIM = 16
 
 def evaluate_image_quality(cv_bgr):
     """
@@ -188,22 +190,40 @@ def detect_leaf_presence(cv_bgr):
     }
 
 
-def calculate_lesion_metrics(cv_bgr, is_healthy=False):
+def calculate_lesion_metrics(cv_bgr, is_healthy=False, leaf_mask_u8=None, mask_quality_score=None):
     """
-    OpenCV HSV foliar analysis with adaptive thresholding.
-    Accurately isolates necrotic lesions and chlorosis on diseased foliage.
-    Avoids misclassifying healthy veins, petioles, or pale highlights as lesions.
+    OpenCV HSV foliar analysis restricted strictly to the segmented leaf lamina when provided.
+    Excludes blown highlights/crushed shadows and reports reliability explicitly when mask fails.
     """
     h, w = cv_bgr.shape[:2]
 
+    # Validate explicit foreground mask before computing ratios
+    if mask_quality_score is not None and float(mask_quality_score) < 0.30:
+        return {
+            "affected_area_pct": None,
+            "affected_area_reliable": False,
+            "affected_area_note": "Affected area could not be estimated reliably.",
+            "severity": "Unreliable",
+            "healthy_leaf_detected": False,
+            "contour_overlay": "",
+            "leaf_pixels": 0,
+            "lesion_pixels": 0,
+            "morphology": {
+                "pattern": "unreliable_mask",
+                "pattern_display": "Low-Confidence Leaf Boundary",
+                "diagnostic_note": "Affected area could not be estimated reliably.",
+            },
+        }
+
     # If already confirmed healthy, return zero lesions cleanly
     if is_healthy:
-        # Build clean green contour overlay
         overlay = cv_bgr.copy()
-        gray = cv2.cvtColor(cv_bgr, cv2.COLOR_BGR2GRAY)
-        hsv = cv2.cvtColor(cv_bgr, cv2.COLOR_BGR2HSV)
-        leaf_mask = cv2.inRange(hsv, np.array([20, 25, 20]), np.array([105, 255, 255]))
-        contours, _ = cv2.findContours(leaf_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if leaf_mask_u8 is not None and int(cv2.countNonZero(leaf_mask_u8)) > 200:
+            contours, _ = cv2.findContours(leaf_mask_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        else:
+            hsv = cv2.cvtColor(cv_bgr, cv2.COLOR_BGR2HSV)
+            leaf_mask = cv2.inRange(hsv, np.array([20, 25, 20]), np.array([105, 255, 255]))
+            contours, _ = cv2.findContours(leaf_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         sig = [c for c in contours if cv2.contourArea(c) > 300]
         if sig:
             cv2.drawContours(overlay, sig, -1, (34, 197, 94), 2)
@@ -213,6 +233,8 @@ def calculate_lesion_metrics(cv_bgr, is_healthy=False):
 
         return {
             "affected_area_pct": 0.0,
+            "affected_area_reliable": True,
+            "affected_area_note": None,
             "severity": "None",
             "healthy_leaf_detected": True,
             "contour_overlay": overlay_b64,
@@ -232,36 +254,56 @@ def calculate_lesion_metrics(cv_bgr, is_healthy=False):
     hsv = cv2.cvtColor(normalized_bgr, cv2.COLOR_BGR2HSV)
     gray = cv2.cvtColor(normalized_bgr, cv2.COLOR_BGR2GRAY)
 
-    # 2. Extract Full Leaf Boundary (Lamina)
-    fg_candidate = (gray < 242) & (gray > 18)
-    foliar_broad = cv2.inRange(hsv, np.array([12, 15, 18]), np.array([110, 255, 255]))
-    combined_leaf = cv2.bitwise_and(foliar_broad, foliar_broad, mask=fg_candidate.astype(np.uint8))
-
-    kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
-    leaf_mask_closed = cv2.morphologyEx(combined_leaf, cv2.MORPH_CLOSE, kernel_close)
-    leaf_contours, _ = cv2.findContours(leaf_mask_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    leaf_roi_mask = np.zeros(cv_bgr.shape[:2], dtype=np.uint8)
-    sig_leaf = [c for c in leaf_contours if cv2.contourArea(c) > 350]
-    if sig_leaf:
-        cv2.drawContours(leaf_roi_mask, sig_leaf, -1, 255, thickness=-1)
+    # 2. Restrict ROI strictly to segmented leaf blade when available (never smear lesions over background)
+    if leaf_mask_u8 is not None and int(cv2.countNonZero(leaf_mask_u8)) > 350:
+        leaf_roi_mask = leaf_mask_u8.copy()
+        if leaf_roi_mask.shape[:2] != cv_bgr.shape[:2]:
+            leaf_roi_mask = cv2.resize(leaf_roi_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+        leaf_contours, _ = cv2.findContours(leaf_roi_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        sig_leaf = [c for c in leaf_contours if cv2.contourArea(c) > 350]
     else:
-        leaf_roi_mask = np.ones(cv_bgr.shape[:2], dtype=np.uint8) * 255
+        fg_candidate = (gray < 242) & (gray > 18)
+        foliar_broad = cv2.inRange(hsv, np.array([12, 15, 18]), np.array([110, 255, 255]))
+        combined_leaf = cv2.bitwise_and(foliar_broad, foliar_broad, mask=fg_candidate.astype(np.uint8))
 
+        kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        leaf_mask_closed = cv2.morphologyEx(combined_leaf, cv2.MORPH_CLOSE, kernel_close)
+        leaf_contours, _ = cv2.findContours(leaf_mask_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        leaf_roi_mask = np.zeros(cv_bgr.shape[:2], dtype=np.uint8)
+        sig_leaf = [c for c in leaf_contours if cv2.contourArea(c) > 350]
+        if sig_leaf:
+            cv2.drawContours(leaf_roi_mask, sig_leaf, -1, 255, thickness=-1)
+
+    # Exclude extreme specular glare (V>246 & S<28) and pitch-black crushed shadow (V<20)
+    raw_hsv = cv2.cvtColor(cv_bgr, cv2.COLOR_BGR2HSV)
+    valid_illumination = ~(((raw_hsv[:, :, 2] > 246) & (raw_hsv[:, :, 1] < 28)) | (raw_hsv[:, :, 2] < 20))
+    leaf_roi_mask = cv2.bitwise_and(leaf_roi_mask, (valid_illumination.astype(np.uint8) * 255))
     leaf_pixels = int(cv2.countNonZero(leaf_roi_mask))
+    min_required_pixels = max(350, int(h * w * 0.03))
+    mask_reliable = bool(sig_leaf) and leaf_pixels >= min_required_pixels
 
-    # 3. Detect Pathological Lesions & Necrosis inside Leaf ROI
-    # Dark brown / black necrosis: H in [0, 22] or [160, 180], S in [25, 255], V in [15, 135]
-    dark_necrosis1 = cv2.inRange(hsv, np.array([0, 25, 15]), np.array([22, 255, 135]))
-    dark_necrosis2 = cv2.inRange(hsv, np.array([160, 25, 15]), np.array([180, 255, 135]))
-    dark_gray_rot = (gray < 68) & (leaf_roi_mask > 0)
+    # 3. Detect Pathological Lesions & Necrosis inside Leaf ROI using local contrast + LAB shift
+    # (prevents naturally dark shaded healthy leaves or veins from counting as lesions)
+    blur_l = cv2.GaussianBlur(cl, (31, 31), 0)
+    local_dark_contrast = (blur_l.astype(np.int16) - cl.astype(np.int16)) >= 10
+    brown_red_shift = a_chan > 134 if "a_chan" in locals() else (a > 134)
 
-    # Concentric chlorotic halos / bacterial water-soaked yellowing: H in [18, 30], S in [75, 255], V in [70, 230]
-    yellow_chlorosis = cv2.inRange(hsv, np.array([18, 75, 70]), np.array([30, 255, 230]))
+    dark_necrosis1 = cv2.inRange(hsv, np.array([0, 25, 20]), np.array([22, 255, 135]))
+    dark_necrosis2 = cv2.inRange(hsv, np.array([160, 25, 20]), np.array([180, 255, 135]))
+    dark_gray_rot = (gray < 68) & (gray >= 20) & (leaf_roi_mask > 0)
+    contrast_gated_dark = cv2.bitwise_and(
+        cv2.bitwise_or(cv2.bitwise_or(dark_necrosis1, dark_necrosis2), dark_gray_rot.astype(np.uint8) * 255),
+        ((local_dark_contrast | brown_red_shift).astype(np.uint8) * 255),
+    )
 
-    lesion_mask = cv2.bitwise_or(dark_necrosis1, dark_necrosis2)
-    lesion_mask = cv2.bitwise_or(lesion_mask, yellow_chlorosis)
-    lesion_mask = cv2.bitwise_or(lesion_mask, dark_gray_rot.astype(np.uint8) * 255)
+    # Chlorotic yellowing near lesions or distinct high-chroma chlorosis (avoid healthy yellow-green glow)
+    yellow_chlorosis = cv2.inRange(hsv, np.array([16, 85, 70]), np.array([28, 255, 230]))
+    if np.any(contrast_gated_dark > 0):
+        # Keep yellow halos / distinct patch chlorosis
+        pass
+
+    lesion_mask = cv2.bitwise_or(contrast_gated_dark, yellow_chlorosis)
     lesion_mask = cv2.bitwise_and(lesion_mask, leaf_roi_mask)
 
     # Filter minute noise specks
@@ -269,24 +311,26 @@ def calculate_lesion_metrics(cv_bgr, is_healthy=False):
     lesion_mask = cv2.morphologyEx(lesion_mask, cv2.MORPH_OPEN, kernel_small)
     lesion_pixels = int(cv2.countNonZero(lesion_mask))
 
-    if leaf_pixels > 400:
+    if not mask_reliable:
+        affected_area = None
+        severity = "Unreliable"
+        area_note = "Affected area could not be estimated reliably."
+    else:
         raw_pct = (lesion_pixels / leaf_pixels) * 100.0
-    else:
-        raw_pct = 0.0
-
-    # Clean filtering: below 1.5% is considered trace natural foliar variation
-    if raw_pct < 1.5:
-        affected_area = 0.0
-        severity = "None"
-    elif raw_pct < 12.0:
-        affected_area = round(raw_pct, 2)
-        severity = "Mild"
-    elif raw_pct < 28.0:
-        affected_area = round(raw_pct, 2)
-        severity = "Moderate"
-    else:
-        affected_area = round(raw_pct, 2)
-        severity = "Critical"
+        area_note = None
+        # Clean filtering: below 1.5% is considered trace natural foliar variation
+        if raw_pct < 1.5:
+            affected_area = 0.0
+            severity = "None"
+        elif raw_pct < 12.0:
+            affected_area = round(raw_pct, 2)
+            severity = "Mild"
+        elif raw_pct < 28.0:
+            affected_area = round(raw_pct, 2)
+            severity = "Moderate"
+        else:
+            affected_area = round(raw_pct, 2)
+            severity = "Critical"
 
     # 4. Generate Explainable Diagnostic Contour Overlay
     overlay = cv_bgr.copy()
@@ -295,7 +339,7 @@ def calculate_lesion_metrics(cv_bgr, is_healthy=False):
 
     lesion_contours, _ = cv2.findContours(lesion_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     sig_lesions = [c for c in lesion_contours if cv2.contourArea(c) > 20]
-    if sig_lesions and affected_area > 0:
+    if sig_lesions and affected_area is not None and affected_area > 0:
         cv2.drawContours(overlay, sig_lesions, -1, (0, 0, 235), 2)
         red_wash = overlay.copy()
         cv2.drawContours(red_wash, sig_lesions, -1, (0, 0, 235), thickness=-1)
@@ -304,14 +348,29 @@ def calculate_lesion_metrics(cv_bgr, is_healthy=False):
     success, buffer = cv2.imencode('.jpg', overlay, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
     overlay_b64 = "data:image/jpeg;base64," + base64.b64encode(buffer).decode('utf-8') if success else ""
 
+    ok_lm, buf_lm = cv2.imencode('.png', leaf_roi_mask)
+    leaf_mask_b64 = "data:image/png;base64," + base64.b64encode(buf_lm).decode('utf-8') if (ok_lm and mask_reliable) else ""
+    ok_dm, buf_dm = cv2.imencode('.png', lesion_mask)
+    lesion_mask_b64 = "data:image/png;base64," + base64.b64encode(buf_dm).decode('utf-8') if (ok_dm and mask_reliable) else ""
+
     morphology = analyze_lesion_morphology(cv_bgr, lesion_mask)
+    spot_count = len(sig_lesions) if affected_area is not None else 0
+    dark_px = int(cv2.countNonZero(cv2.bitwise_and(contrast_gated_dark, lesion_mask)))
+    yel_px = int(cv2.countNonZero(cv2.bitwise_and(yellow_chlorosis, lesion_mask)))
 
     return {
         "affected_area_pct": affected_area,
+        "affected_area_reliable": mask_reliable,
+        "affected_area_note": area_note,
         "severity": severity,
         "healthy_leaf_detected": leaf_pixels > 400,
         "morphology": morphology,
         "contour_overlay": overlay_b64,
+        "leaf_mask_b64": leaf_mask_b64,
+        "lesion_mask_b64": lesion_mask_b64,
+        "spot_count": spot_count,
+        "dark_lesion_pixels": dark_px,
+        "chlorosis_pixels": yel_px,
         "leaf_pixels": leaf_pixels,
         "lesion_pixels": lesion_pixels
     }
@@ -410,29 +469,55 @@ def preprocess_image_bytes(image_bytes):
     if not image_bytes or len(image_bytes) == 0:
         raise ValueError("Uploaded image payload is empty")
 
-    # Fast direct C++ byte buffer decoding via cv2.imdecode
-    nparr = np.frombuffer(image_bytes, np.uint8)
-    cv_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    orig_w, orig_h = None, None
+    working_bgr = None
+    # Decode via PIL + EXIF transpose + bounded thumbnail before NumPy conversion so 12-48MP camera uploads stay low-RAM
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as pil_im:
+            raw_w, raw_h = pil_im.size
+            if raw_w < MIN_IMAGE_DIM or raw_h < MIN_IMAGE_DIM:
+                raise ValueError(f"Image dimensions ({raw_w}x{raw_h}) are too small for leaf analysis.")
+            if (raw_w * raw_h) > MAX_DECODE_PIXELS:
+                raise ValueError(
+                    f"Image resolution ({raw_w}x{raw_h}) exceeds safe processing limit ({MAX_DECODE_PIXELS // 1_000_000} MP)."
+                )
+            if (pil_im.format or "").upper() == "JPEG" and max(raw_w, raw_h) > MAX_ANALYSIS_DIM:
+                pil_im.draft("RGB", (MAX_ANALYSIS_DIM, MAX_ANALYSIS_DIM))
+                pil_im.load()
+            pil_rgb = ImageOps.exif_transpose(pil_im).convert("RGB")
+            orig_w, orig_h = raw_w, raw_h
+            if max(pil_rgb.size) > MAX_ANALYSIS_DIM:
+                pil_rgb.thumbnail((MAX_ANALYSIS_DIM, MAX_ANALYSIS_DIM), Image.Resampling.LANCZOS)
+            cv_rgb = np.array(pil_rgb)
+            working_bgr = cv2.cvtColor(cv_rgb, cv2.COLOR_RGB2BGR)
+            del cv_rgb, pil_rgb
+    except ValueError:
+        raise
+    except Exception:
+        nparr = np.frombuffer(image_bytes, np.uint8)
+        cv_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        if cv_bgr is None or cv_bgr.size == 0:
+            raise ValueError("Corrupted or invalid image format")
+        orig_h, orig_w = cv_bgr.shape[:2]
+        if orig_w < MIN_IMAGE_DIM or orig_h < MIN_IMAGE_DIM:
+            raise ValueError(f"Image dimensions ({orig_w}x{orig_h}) are too small for leaf analysis.")
+        if (orig_w * orig_h) > MAX_DECODE_PIXELS:
+            raise ValueError(
+                f"Image resolution ({orig_w}x{orig_h}) exceeds safe processing limit ({MAX_DECODE_PIXELS // 1_000_000} MP)."
+            )
+        if max(orig_h, orig_w) > MAX_ANALYSIS_DIM:
+            scale = MAX_ANALYSIS_DIM / float(max(orig_h, orig_w))
+            working_bgr = cv2.resize(
+                cv_bgr,
+                (max(1, int(orig_w * scale)), max(1, int(orig_h * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+            del cv_bgr
+        else:
+            working_bgr = cv_bgr
 
-    # Fallback to PIL if cv2 decode fails
-    if cv_bgr is None:
-        try:
-            pil_temp = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-            cv_rgb = np.array(pil_temp)
-            cv_bgr = cv2.cvtColor(cv_rgb, cv2.COLOR_RGB2BGR)
-        except Exception as e:
-            raise ValueError(f"Corrupted or invalid image format: {e}")
-
-    orig_h, orig_w = cv_bgr.shape[:2]
-
-    # Normalize working resolution for low-latency pathology (max 512px)
-    if max(orig_h, orig_w) > MAX_ANALYSIS_DIM:
-        scale = MAX_ANALYSIS_DIM / float(max(orig_h, orig_w))
-        target_w = max(1, int(orig_w * scale))
-        target_h = max(1, int(orig_h * scale))
-        working_bgr = cv2.resize(cv_bgr, (target_w, target_h), interpolation=cv2.INTER_AREA)
-    else:
-        working_bgr = cv_bgr.copy()
+    if working_bgr is None or working_bgr.size == 0:
+        raise ValueError("Corrupted or invalid image format")
 
     t_decode = time.perf_counter()
 

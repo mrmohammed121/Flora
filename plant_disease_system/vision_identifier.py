@@ -12,8 +12,8 @@ Never caches predictions across distinct uploads and never defaults to any fixed
 import os
 import re
 import json
+import time
 import base64
-import cv2
 import requests
 
 
@@ -55,53 +55,92 @@ def call_gemini_generate(
         payload["generationConfig"] = {
             "responseMimeType": response_mime_type,
             "temperature": 0.2,
-            "maxOutputTokens": 700,
+            "maxOutputTokens": 1400,
         }
 
     last_err = "No response from Gemini models."
+    deadline = time.perf_counter() + min(20.0, float(timeout) + 6.0)
     for model_name in models:
+        remaining = deadline - time.perf_counter()
+        if remaining <= 1.5:
+            break
+        req_timeout = (min(4.0, remaining), max(2.5, min(7.5, remaining)))
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-        try:
-            res = _HTTP_SESSION.post(url, headers=headers, json=payload, timeout=timeout)
-            if res.ok:
-                data = res.json()
-                candidates = data.get("candidates", [])
-                if candidates and "content" in candidates[0]:
-                    parts = candidates[0]["content"].get("parts", [])
-                    for part in parts:
-                        if "text" in part and part["text"]:
-                            return part["text"], None
-                last_err = f"{model_name} returned empty candidates."
-            else:
+        for attempt in range(2):
+            if time.perf_counter() >= deadline:
+                break
+            try:
+                res = _HTTP_SESSION.post(url, headers=headers, json=payload, timeout=req_timeout)
+                if res.ok:
+                    data = res.json()
+                    candidates = data.get("candidates", [])
+                    if candidates and "content" in candidates[0]:
+                        parts = candidates[0]["content"].get("parts", [])
+                        for part in parts:
+                            if "text" in part and part["text"]:
+                                return part["text"], None
+                    last_err = f"{model_name} returned empty candidates."
+                    break
+                if res.status_code in (429, 503) and attempt == 0:
+                    time.sleep(0.75)
+                    continue
                 raw_text = res.text[:160] if res.text else ""
                 if api_key and api_key in raw_text:
                     raw_text = raw_text.replace(api_key, "[REDACTED]")
                 last_err = f"{model_name} status {res.status_code}: {raw_text}"
-        except Exception as exc:
-            err_msg = str(exc)
-            if api_key and api_key in err_msg:
-                err_msg = err_msg.replace(api_key, "[REDACTED]")
-            last_err = f"{model_name} error: {err_msg}"
+                break
+            except Exception as exc:
+                err_msg = str(exc)
+                if api_key and api_key in err_msg:
+                    err_msg = err_msg.replace(api_key, "[REDACTED]")
+                last_err = f"{model_name} error: {err_msg}"
+                break
 
     return None, last_err
 
 
 def _extract_json_object(raw_text: str):
-    """Safely extracts a JSON dict from model output (handles markdown fences or single-element lists)."""
+    """Safely extracts a JSON dict from model output (handles markdown fences, lists, or truncated tails)."""
     if not raw_text:
         return None
     cleaned = re.sub(r"^```(?:json)?\s*", "", raw_text.strip(), flags=re.IGNORECASE)
     cleaned = re.sub(r"```$", "", cleaned.strip()).strip()
+    parsed = None
     try:
         parsed = json.loads(cleaned)
     except Exception:
         match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
-        if not match:
-            return None
-        try:
-            parsed = json.loads(match.group(0))
-        except Exception:
-            return None
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+            except Exception:
+                parsed = None
+        if parsed is None and "{" in cleaned:
+            frag = cleaned[cleaned.find("{"):]
+            for trim in (frag, frag.rsplit(",", 1)[0]):
+                stack = []
+                in_str = False
+                esc = False
+                for ch in trim:
+                    if esc:
+                        esc = False
+                    elif ch == "\\" and in_str:
+                        esc = True
+                    elif ch == '"':
+                        in_str = not in_str
+                    elif not in_str:
+                        if ch in "{[":
+                            stack.append("}" if ch == "{" else "]")
+                        elif ch in "}]" and stack and stack[-1] == ch:
+                            stack.pop()
+                suffix = ('"' if in_str else "") + "".join(reversed(stack))
+                try:
+                    cand = json.loads(trim + suffix)
+                    if isinstance(cand, dict) and cand:
+                        parsed = cand
+                        break
+                except Exception:
+                    continue
 
     if isinstance(parsed, list) and len(parsed) > 0 and isinstance(parsed[0], dict):
         return parsed[0]
@@ -112,6 +151,7 @@ def _extract_json_object(raw_text: str):
 
 def _encode_bgr_for_vision(cv_bgr, max_dim=512, jpeg_quality=82):
     """Resizes and encodes an OpenCV BGR image to base64 JPEG for crisp multimodal visual analysis."""
+    import cv2
     h, w = cv_bgr.shape[:2]
     if max(h, w) > max_dim:
         scale = max_dim / float(max(h, w))
@@ -143,12 +183,12 @@ _VALID_PLANT_DETECTED = {"yes", "no", "uncertain"}
 _VALID_UNCERTAINTY = {"low", "moderate", "high"}
 
 
-def identify_plant_and_disease_with_vision(cv_bgr, crop_hint=None, status_out=None):
+def identify_plant_and_disease_with_vision(cv_bgr, crop_hint=None, status_out=None, extra_views=None):
     """
     Stage A Visual Content Understanding & Botanical Plant Identification via Gemini Vision.
 
+    Supports single-image or optional multi-view inspection (same specimen: leaf, whole_plant, flower, fruit).
     Does NOT invent calibrated confidence percentages and does NOT assume every image is a leaf.
-    Returns structured visual understanding metadata, or None if Vision is unavailable.
     """
     def _set_status(code):
         if isinstance(status_out, dict):
@@ -159,81 +199,107 @@ def identify_plant_and_disease_with_vision(cv_bgr, crop_hint=None, status_out=No
         return None
 
     img_b64 = _encode_bgr_for_vision(cv_bgr)
+    extra_views = [v for v in (extra_views or []) if v.get("bgr") is not None][:3]
     hint_line = (
         f"Optional user-selected crop filter (IGNORE if the photo clearly shows something else): {crop_hint}."
         if crop_hint and crop_hint.lower() not in ("all", "any", "unknown", "")
-        else "No plant filter was assumed. Analyze strictly what is visually present in this uploaded image."
+        else "No plant filter was assumed. Analyze strictly what is visually present in the uploaded image(s)."
+    )
+    multi_line = (
+        f"The user supplied {1 + len(extra_views)} images intended to depict DIFFERENT VIEWS (e.g. leaf, whole_plant, flower, fruit) of the SAME single plant specimen. "
+        "Verify whether ALL views depict the same species; if different views show conflicting plant species, set `conflicting_views_detected: true` and `identification_uncertainty: \"high\"`."
+        if extra_views
+        else "Single specimen image supplied (`conflicting_views_detected: false`)."
     )
 
-    prompt = f"""You are a senior botanist, agricultural vision specialist, and plant pathologist analyzing an uploaded photograph.
-{hint_line}
+    prompt = f"""You are analyzing an uploaded plant image for visible botanical characteristics and possible disease symptoms.
 
-Inspect THIS exact image honestly before making any claim:
+Analyze only what is visually supported by the supplied image.
+First determine whether a plant or leaf is visible.
+If a leaf is present, describe its observable morphology, color, and visible abnormalities.
+Identify the location, appearance, and distribution of lesions or discoloration.
+Distinguish observations from possible explanations.
+Do not invent disease names.
+Do not assume that every visible spot is caused by infection.
+Do not claim laboratory-level diagnostic certainty.
+If the plant species is uncertain, explicitly report uncertainty.
+If the image is insufficient, request a clearer photograph.
+Return structured JSON with observations, possible conditions, uncertainty, and supporting evidence.
+
+{hint_line}
+{multi_line}
 
 STEP 1 — VISUAL CONTENT ANALYSIS (Never assume the image is a leaf):
-- Determine what the image primarily depicts (`image_content_type`):
-  * "leaf": close-up or clearly inspectable individual plant leaf / leaves
-  * "tree": whole tree or distant tree canopy/trunk view
-  * "flower": blossom / flower bloom (petals, corolla, stamens)
-  * "fruit": fruit or pod specimen
-  * "vegetable": harvested or whole edible vegetable / tuber / root
-  * "whole_plant": potted plant, shrub, seedling, or full crop stand
-  * "multiple_plants": two or more unrelated plant species filling the frame
-  * "non_plant": car, building, person, animal, text, screen, soil/rocks without a plant, or non-botanical scene
-  * "uncertain": too dark, out of focus, or visually ambiguous
-- Set `plant_detected` to:
-  * "no" if `image_content_type` is "non_plant"
-  * "uncertain" if blurred/occluded/too ambiguous to tell whether or what plant is shown
-  * "yes" ONLY when a real botanical specimen is clearly visible
+- `image_content_type`: "leaf" | "tree" | "flower" | "fruit" | "vegetable" | "whole_plant" | "multiple_plants" | "non_plant" | "uncertain"
+- `plant_detected`: "no" if non_plant, "uncertain" if blurred/ambiguous, "yes" only when a plant is clearly visible.
 
-STEP 2 — HONEST PLANT IDENTIFICATION & UNCERTAINTY:
-- If `plant_detected` is "no": set `plant_common_name: "N/A"`, `plant_scientific_name: "N/A"`, `plant_category: "Non-Plant"`, `identification_uncertainty: "low"`, `suitable_for_disease_diagnosis: false`.
-- If a plant IS visible:
-  * State `plant_common_name` (e.g. Mango, Citrus, Tomato, Potato, Bell Pepper, Rose, Hibiscus, Neem, Cucumber, Coconut, Banana, etc.) and `plant_scientific_name` (e.g. Mangifera indica, Solanum lycopersicum, Rosa spp., Hibiscus rosa-sinensis) ONLY if distinguishing visual traits (leaf margin, venation, flower anatomy, fruit, bark/canopy architecture) actually support it.
-  * If distant, blurry, or lacking distinguishing traits, set `plant_detected: "uncertain"`, `plant_common_name: "Unknown Plant"`, `plant_scientific_name: "Unconfirmed"`, `identification_uncertainty: "high"`. Do NOT guess random species like Hollyhock or Rose unless clearly supported.
-  * Classify `plant_category` naturally (e.g. "Fruit Tree", "Vegetable Crop", "Ornamental Flower", "Ornamental Shrub", "Medicinal Tree", "Field Crop", "Non-Plant", "Unconfirmed").
-  * Describe actual `visible_characteristics` seen in this specific photo.
-  * Rate `identification_uncertainty` as "low", "moderate", or "high" with a short `uncertainty_reason`. Do NOT output numerical percentage probabilities.
+STEP 2 — PLANT IDENTIFICATION & UNCERTAINTY:
+- If `plant_detected` is "no": set `common_name: "N/A"`, `scientific_name: "N/A"`, `genus: "N/A"`, `family: "N/A"`, `plant_category: "Non-Plant"`, `identification_status: "invalid_image"`, `identification_uncertainty: "low"`, `suitable_for_disease_diagnosis: false`.
+- Identify ONE specific species whenever clearly visible (`common_name`, `scientific_name`, `genus`, `family`, `plant_category`, `identification_status`: `"identified"` | `"uncertain"`). Put only the botanical common name (e.g. `"Tomato"`) in `common_name` — put symptom notes and suspected reasoning in `visual_evidence` and `uncertainty_reason`.
+- CRITICAL BOTANICAL RULE: NEVER merge two distinct species (for example NEVER output "Apple / Rose", "Apple or Rose", "Tomato / Potato", or mix "Rose" with "Malus domestica"). If you are unsure between two species, set `identification_status: "uncertain"`, `identification_uncertainty: "high"`, `common_name: "Uncertain Plant"`, `scientific_name: "Unconfirmed"`, and explain the visual candidates inside `uncertainty_reason`.
+- Reserve `identification_status: "identified"` with `"moderate"` or `"low"` uncertainty ONLY when leaf venation, margins, phyllotaxy, or fruit/flower morphology clearly supports ONE species whose scientific name matches its common name.
+- Note on `suitable_for_disease_diagnosis`: set `true` whenever a single leaf (attached or detached) is clearly visible and sharp enough (`image_content_type == "leaf"` and `is_blurry_or_unusable == false`) so foliar symptoms can be inspected.
 
-STEP 3 — DISEASE DIAGNOSIS SUITABILITY GATE (Mode 2 Readiness):
-- Set `suitable_for_disease_diagnosis: true` ONLY when BOTH:
-  1. `image_content_type` is "leaf" (or foliage is clearly photographed close-up enough to examine spots, lesions, chlorosis, or healthy lamina), AND
-  2. `is_blurry_or_unusable` is false and lighting/focus allow reliable symptom inspection.
-- Set `suitable_for_disease_diagnosis: false` if the image shows a distant whole tree (`"tree"`), a flower without diagnostic foliage (`"flower"`), a fruit/vegetable alone, multiple unrelated plants, a non-plant object, or blurry/dark imagery, and explain clearly in `suitability_reason` (e.g. requesting a close-up leaf photo for disease diagnosis).
-- Observe `is_healthy` and `observed_symptoms` ONLY when `suitable_for_disease_diagnosis` is true; otherwise set `is_healthy: false`, `disease_observation: "Not assessed — close-up leaf image required"`, and `observed_symptoms: []`.
+STEP 3 — VISIBLE SYMPTOMS & POSSIBLE CONDITIONS:
+- Describe observable features (`visible_characteristics`), structured `visual_symptoms` (`spots_present`, `spot_color`, `distribution`, `affected_regions`, `description`), `possible_conditions` (evidence-supported possibilities, NOT confirmed pathogen diagnoses), `supporting_evidence`, and `alternative_explanations` (e.g. insect feeding, mechanical abrasion, sunburn, aging).
+- Set `suitable_for_disease_diagnosis: true` ONLY when `image_content_type == "leaf"` and `is_blurry_or_unusable` is false.
 
 Respond ONLY with a valid JSON object matching this exact schema:
 {{
   "image_content_type": "leaf | tree | flower | fruit | vegetable | whole_plant | multiple_plants | non_plant | uncertain",
   "plant_detected": "yes | no | uncertain",
-  "plant_common_name": "Common species name or Unknown Plant or N/A",
-  "plant_scientific_name": "Binomial Latin name or Unconfirmed or N/A",
+  "conflicting_views_detected": false,
+  "common_name": "Single common species name or Uncertain Plant or N/A",
+  "scientific_name": "Matching binomial Latin name or Unconfirmed or N/A",
+  "genus": "Botanical genus matching scientific_name or Unconfirmed",
+  "family": "Botanical family (e.g. Rosaceae, Solanaceae) or Unconfirmed",
   "plant_category": "Fruit Tree | Vegetable Crop | Ornamental Flower | Ornamental Plant | Medicinal Tree | Field Crop | Non-Plant | Unconfirmed",
-  "visible_characteristics": "1-2 concise sentences describing what is visibly in the image",
+  "identification_status": "identified | uncertain | invalid_image",
+  "visual_evidence": "Concise visual botanical cues supporting this identification",
+  "leaf_color": "observed leaf color (e.g. green, yellow-green, browned, or null if non_plant)",
+  "leaf_shape": "observed leaf morphology/shape (e.g. elliptical, ovate, lobed, or null)",
+  "visible_characteristics": "1-2 concise sentences describing what is visibly in the image(s)",
+  "visual_symptoms": {{
+    "spots_present": false,
+    "spot_color": "e.g. dark brown to black, yellow halo, or none",
+    "distribution": "e.g. multiple scattered spots across blade, margin scorching, or uniform",
+    "affected_regions": "e.g. lamina interior, margins, tip, or none",
+    "description": "Concise factual description of visible abnormalities without claiming lab certainty"
+  }},
+  "possible_conditions": ["Evidence-supported possibility without claiming confirmation"],
+  "supporting_evidence": "Visual cues observed that support the possibilities",
+  "alternative_explanations": ["Non-infectious or differential explanation if applicable"],
   "identification_uncertainty": "low | moderate | high",
-  "uncertainty_reason": "Concise explanation of visual cues or any ambiguity",
+  "uncertainty_reason": "Concise explanation of visual cues or ambiguity",
   "suitable_for_disease_diagnosis": false,
   "suitability_reason": "Why the image is or is not suitable for leaf disease diagnosis",
   "is_blurry_or_unusable": false,
   "is_healthy": false,
   "disease_observation": "Concise visible symptom or Healthy state, or 'Not assessed'",
-  "observed_symptoms": []
-}}"""
+  "observed_symptoms": [],
+  "leaf_boxes": [
+    {{
+      "box_2d": [100, 100, 900, 900],
+      "label": "primary leaf or distinct leaf candidate"
+    }}
+  ]
+}}
 
-    contents = [
-        {
-            "role": "user",
-            "parts": [
-                {"inlineData": {"mimeType": "image/jpeg", "data": img_b64}},
-                {"text": prompt},
-            ],
-        }
-    ]
+Note on `leaf_boxes`: Return up to 4 `[ymin, xmin, ymax, xmax]` (0-1000 scale) bounding boxes around visible leaves (empty `[]` if non_plant)."""
+
+    parts = [{"inlineData": {"mimeType": "image/jpeg", "data": img_b64}}]
+    for idx, ev in enumerate(extra_views, 2):
+        ev_b64 = _encode_bgr_for_vision(ev["bgr"])
+        parts.append({"text": f"Supplementary view {idx} (labeled by user as: {ev.get('organ', 'specimen')}):"})
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": ev_b64}})
+    parts.append({"text": prompt})
+
+    contents = [{"role": "user", "parts": parts}]
 
     reply, err = call_gemini_generate(
         contents,
         response_mime_type="application/json",
-        timeout=12,
+        timeout=14,
     )
     if not reply:
         print(f"[VisionIdentifier] Gemini unavailable: {err}")
@@ -258,33 +324,145 @@ Respond ONLY with a valid JSON object matching this exact schema:
     if unc not in _VALID_UNCERTAINTY:
         unc = "high"
 
+    conflicting_views = bool(parsed.get("conflicting_views_detected", False)) and bool(extra_views)
+    if conflicting_views:
+        p_det = "uncertain"
+        unc = "high"
+
     # Normalize strict consistency across flags
     is_blurry = bool(parsed.get("is_blurry_or_unusable", False))
     suitable = bool(parsed.get("suitable_for_disease_diagnosis", False))
-    if ctype in ("tree", "flower", "fruit", "vegetable", "multiple_plants", "non_plant", "uncertain") or p_det != "yes" or is_blurry:
-        if ctype in ("non_plant", "multiple_plants", "uncertain", "tree", "flower") or p_det != "yes" or is_blurry:
-            suitable = False
+    if ctype in ("non_plant", "multiple_plants", "uncertain", "tree", "flower") or p_det != "yes" or is_blurry or conflicting_views:
+        suitable = False
 
     symptoms_raw = parsed.get("observed_symptoms")
     if not isinstance(symptoms_raw, list):
         symptoms_raw = []
 
+    raw_boxes = parsed.get("leaf_boxes")
+    clean_boxes = []
+    if isinstance(raw_boxes, list):
+        for b in raw_boxes[:5]:
+            if isinstance(b, dict) and isinstance(b.get("box_2d"), list) and len(b["box_2d"]) == 4:
+                clean_boxes.append({
+                    "box_2d": [max(0, min(1000, int(float(v)))) for v in b["box_2d"]],
+                    "label": str(b.get("label") or "leaf"),
+                })
+
     _set_status("gemini_ok")
+    vis_sym = parsed.get("visual_symptoms")
+    if not isinstance(vis_sym, dict):
+        vis_sym = {}
+    poss_cond = parsed.get("possible_conditions")
+    if not isinstance(poss_cond, list):
+        poss_cond = []
+    alt_exp = parsed.get("alternative_explanations")
+    if not isinstance(alt_exp, list):
+        alt_exp = []
+
+    from species_resolver import parse_candidate_species, validate_canonical_identity
+
+    raw_common = str(parsed.get("common_name") or parsed.get("plant_common_name") or ("N/A" if p_det == "no" else "Unknown Plant")).strip()
+    raw_sci = str(parsed.get("scientific_name") or parsed.get("plant_scientific_name") or ("N/A" if p_det == "no" else "Unconfirmed")).strip()
+    raw_genus = str(parsed.get("genus") or parsed.get("plant_genus") or "").strip()
+    raw_family = str(parsed.get("family") or parsed.get("plant_family") or "").strip()
+    raw_cat = str(parsed.get("plant_category") or ("Non-Plant" if p_det == "no" else "Plant Specimen")).strip()
+    raw_id_status = str(parsed.get("identification_status") or "").strip().lower()
+
+    # Enforce strict candidate separation: NEVER pick the first name out of "Apple or Rose"
+    cands, is_multi = parse_candidate_species(raw_common, raw_sci)
+    multi_reason = ""
+    if is_multi:
+        cand_list_str = ", ".join(c["common_name"] for c in cands)
+        unc = "high"
+        raw_id_status = "uncertain"
+        multi_reason = f"Multiple candidate species reported ({cand_list_str}); species not confirmed."
+        suitable = False
+    elif raw_id_status == "uncertain" and p_det == "yes":
+        unc = "high"
+        suitable = False
+    elif p_det == "yes" and unc != "high":
+        tax_ok, tax_res = validate_canonical_identity(
+            common_name=cands[0]["common_name"] if len(cands) == 1 else raw_common,
+            scientific_name=raw_sci,
+            genus=raw_genus,
+            family=raw_family,
+            category=raw_cat,
+        )
+        if tax_ok and isinstance(tax_res, dict):
+            raw_common = tax_res["common_name"]
+            raw_sci = tax_res["scientific_name"]
+            raw_genus = tax_res["genus"]
+            raw_family = tax_res["family"]
+            raw_cat = tax_res["category"]
+        elif not tax_ok:
+            # Taxonomic mismatch in Gemini output -> mark uncertain instead of guessing
+            unc = "high"
+            multi_reason = str(tax_res)
+            suitable = False
+
+    # Extract suspected single-species hints from descriptive text if Vision returned high uncertainty without hard conflict
+    suspected_cands = []
+    if not is_multi and p_det == "yes":
+        hint_blob = " ".join([
+            str(parsed.get("uncertainty_reason") or ""),
+            str(parsed.get("visible_characteristics") or ""),
+            " ".join(str(c) for c in poss_cond),
+        ])
+        s_cands, s_multi = parse_candidate_species(hint_blob)
+        if not s_multi and len(s_cands) == 1:
+            suspected_cands = s_cands
+        elif len(s_cands) > 1:
+            suspected_cands = s_cands
+
+    if is_multi or unc == "high" or raw_id_status == "uncertain":
+        common_out = raw_common if (raw_common and not is_multi) else "Uncertain Plant"
+        sci_out = "Unconfirmed"
+        genus_out = "Unconfirmed"
+        family_out = "Unconfirmed"
+    else:
+        common_out = raw_common
+        sci_out = raw_sci
+        genus_out = raw_genus or "Unconfirmed"
+        family_out = raw_family or "Unconfirmed"
+
     return {
         "image_content_type": ctype,
         "plant_detected": p_det,
-        "plant_common_name": str(parsed.get("plant_common_name") or ("N/A" if p_det == "no" else "Unknown Plant")).strip(),
-        "plant_scientific_name": str(parsed.get("plant_scientific_name") or ("N/A" if p_det == "no" else "Unconfirmed")).strip(),
-        "plant_category": str(parsed.get("plant_category") or ("Non-Plant" if p_det == "no" else "Plant Specimen")).strip(),
+        "conflicting_views_detected": conflicting_views,
+        "views_analyzed": 1 + len(extra_views),
+        "plant_common_name": common_out,
+        "plant_scientific_name": sci_out,
+        "plant_genus": genus_out,
+        "plant_family": family_out,
+        "plant_category": raw_cat,
+        "identification_status": "uncertain" if (unc == "high" or is_multi) else ("invalid_image" if p_det == "no" else "identified"),
+        "visual_evidence": str(parsed.get("visual_evidence") or parsed.get("supporting_evidence") or "").strip(),
+        "candidate_species": cands if is_multi else [],
+        "suspected_candidates": suspected_cands,
+        "is_multi_candidate_conflict": bool(is_multi),
+        "leaf_color": str(parsed.get("leaf_color") or "").strip() or None,
+        "leaf_shape": str(parsed.get("leaf_shape") or "").strip() or None,
         "visible_characteristics": str(parsed.get("visible_characteristics") or "").strip(),
+        "visual_symptoms": {
+            "spots_present": bool(vis_sym.get("spots_present", False)),
+            "spot_color": str(vis_sym.get("spot_color") or "unspecified").strip(),
+            "distribution": str(vis_sym.get("distribution") or "unspecified").strip(),
+            "affected_regions": str(vis_sym.get("affected_regions") or "unspecified").strip(),
+            "description": str(vis_sym.get("description") or parsed.get("visible_characteristics") or "").strip(),
+        },
+        "possible_conditions": [str(c).strip() for c in poss_cond if str(c).strip()],
+        "supporting_evidence": str(parsed.get("supporting_evidence") or "").strip(),
+        "alternative_explanations": [str(a).strip() for a in alt_exp if str(a).strip()],
         "identification_uncertainty": unc,
-        "uncertainty_reason": str(parsed.get("uncertainty_reason") or "").strip(),
+        "uncertainty_reason": multi_reason or str(parsed.get("uncertainty_reason") or "").strip(),
         "suitable_for_disease_diagnosis": suitable,
         "suitability_reason": str(parsed.get("suitability_reason") or "").strip(),
         "is_blurry_or_unusable": is_blurry,
         "is_healthy": bool(parsed.get("is_healthy", False)) if suitable else False,
         "disease_observation": str(parsed.get("disease_observation") or "Not assessed").strip(),
         "observed_symptoms": [str(s).strip() for s in symptoms_raw if str(s).strip()],
+        "leaf_boxes": clean_boxes,
         # Derived compatibility fields
         "is_plant_leaf": ctype == "leaf" and p_det == "yes",
         "multiple_plants_detected": ctype == "multiple_plants",
@@ -292,31 +470,16 @@ Respond ONLY with a valid JSON object matching this exact schema:
 
 
 def resolve_supported_host(plant_name: str):
-    """Maps a Stage-A identified plant name to one of the 6 trained disease-model hosts, or None if unsupported."""
+    """Maps a single canonical Stage-A plant name to one of the 6 trained disease-model hosts, or None if ambiguous/unsupported."""
     if not plant_name:
         return None
-    p_low = plant_name.strip().lower()
-    host_aliases = {
-        "apple": "Apple",
-        "malus": "Apple",
-        "citrus": "Citrus",
-        "orange": "Citrus",
-        "lemon": "Citrus",
-        "lime": "Citrus",
-        "pepper": "Pepper",
-        "bell pepper": "Pepper",
-        "capsicum": "Pepper",
-        "chilli": "Pepper",
-        "chili": "Pepper",
-        "potato": "Potato",
-        "rose": "Rose",
-        "rosa": "Rose",
-        "tomato": "Tomato",
-    }
-    for alias, canonical in host_aliases.items():
-        if alias in p_low:
-            return canonical
-    return None
+    from species_resolver import CANONICAL_TAXONOMY, parse_candidate_species
+
+    cands, is_multi = parse_candidate_species(plant_name)
+    if is_multi or len(cands) != 1:
+        return None
+    entry = CANONICAL_TAXONOMY.get(cands[0]["species_id"])
+    return entry.get("supported_host") if entry else None
 
 
 def map_vision_to_known_class(plant_name: str, disease_name: str, is_healthy: bool, available_classes: list):

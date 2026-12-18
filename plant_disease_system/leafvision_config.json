@@ -1,0 +1,58 @@
+{
+  "schema_version": "1.0.0",
+  "license_policy": {
+    "status": "LABA_SNU_LEAFVISION_BLOCKED_NO_LICENSE",
+    "allowed_weights_source": "torchvision_BSD_3_Clause",
+    "forbidden_external_prefixes": [
+      "external_models/LeafVision",
+      "LeafVision_DINO_",
+      "LeafVision_BYOL_",
+      "LeafVision_SimCLR_"
+    ],
+    "notes": "LABA-SNU/LeafVision has no repository-wide license; un-licensed weights/datasets are blocked. Uses BSD-3-Clause torchvision EfficientNet-B0 / ResNet-18 backbones trained on audited local splits."
+  },
+  "enable_alt_backbone": true,
+  "feature_flag_env": "FLORASCAN_ENABLE_ALT_BACKBONE",
+  "default_backbone": "efficientnet_b0",
+  "available_backbones": {
+    "efficientnet_b0": {
+      "arch": "efficientnet_b0",
+      "weights_source": "torchvision.models.EfficientNet_B0_Weights.IMAGENET1K_V1",
+      "license": "BSD-3-Clause",
+      "embed_dim": 1280,
+      "checkpoint_path": "models/alt_backbone_efficientnet_b0.pth",
+      "preprocessing": "imagenet"
+    },
+    "resnet18": {
+      "arch": "resnet18",
+      "weights_source": "torchvision.models.ResNet18_Weights.IMAGENET1K_V1",
+      "license": "BSD-3-Clause",
+      "embed_dim": 512,
+      "checkpoint_path": "models/alt_backbone_resnet18.pth",
+      "preprocessing": "imagenet"
+    }
+  },
+  "preprocessing_presets": {
+    "imagenet": {
+      "resize_short": 256,
+      "crop_size": 224,
+      "interpolation": "bicubic",
+      "mean": [0.485, 0.456, 0.406],
+      "std": [0.229, 0.224, 0.225]
+    },
+    "leaf_domain": {
+      "resize_short": 256,
+      "crop_size": 224,
+      "interpolation": "bicubic",
+      "mean": [0.4371, 0.5177, 0.3476],
+      "std": [0.1789, 0.1545, 0.1923]
+    }
+  },
+  "thresholds": {
+    "species_unknown_threshold": 0.42,
+    "disease_confident_threshold": 0.65,
+    "ood_cosine_default": 0.45
+  },
+  "class_mapping_path": "leafvision_class_mapping.json",
+  "dataset_manifest_path": "reports/clean_unified_splits.jsonl"
+}

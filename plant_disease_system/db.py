@@ -204,9 +204,25 @@ def init_db() -> dict:
                     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                 );
 
+                CREATE TABLE IF NOT EXISTS dosage_calculations (
+                    id VARCHAR(64) PRIMARY KEY,
+                    user_id VARCHAR(128) NOT NULL,
+                    product_id VARCHAR(160),
+                    product_name VARCHAR(256),
+                    crop VARCHAR(128),
+                    disease VARCHAR(256),
+                    field_area DOUBLE PRECISION NOT NULL,
+                    area_unit VARCHAR(32) NOT NULL,
+                    area_hectares DOUBLE PRECISION NOT NULL,
+                    tank_capacity DOUBLE PRECISION NOT NULL,
+                    result_json JSONB DEFAULT '{}'::jsonb,
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_plant_scans_user_id ON plant_scans (user_id);
                 CREATE INDEX IF NOT EXISTS idx_saved_advice_user_id ON saved_advice (user_id);
                 CREATE INDEX IF NOT EXISTS idx_chat_conversations_user ON chat_conversations (user_id);
+                CREATE INDEX IF NOT EXISTS idx_dosage_calc_user_id ON dosage_calculations (user_id);
                 """)
             else:
                 # SQLite Schema
@@ -277,9 +293,25 @@ def init_db() -> dict:
                     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 );
 
+                CREATE TABLE IF NOT EXISTS dosage_calculations (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    product_id TEXT,
+                    product_name TEXT,
+                    crop TEXT,
+                    disease TEXT,
+                    field_area REAL NOT NULL,
+                    area_unit TEXT NOT NULL,
+                    area_hectares REAL NOT NULL,
+                    tank_capacity REAL NOT NULL,
+                    result_json TEXT DEFAULT '{}',
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_plant_scans_user_id ON plant_scans (user_id);
                 CREATE INDEX IF NOT EXISTS idx_saved_advice_user_id ON saved_advice (user_id);
                 CREATE INDEX IF NOT EXISTS idx_chat_conversations_user ON chat_conversations (user_id);
+                CREATE INDEX IF NOT EXISTS idx_dosage_calc_user_id ON dosage_calculations (user_id);
                 """)
 
             # Run safe migrations for existing tables
@@ -287,6 +319,7 @@ def init_db() -> dict:
                 if driver == "postgres":
                     cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS status VARCHAR(32) DEFAULT 'active';")
                     cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP;")
+                    cur.execute("ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS sprayer_capacity_l DOUBLE PRECISION DEFAULT 16.0;")
                 else:
                     cur.execute("PRAGMA table_info(users);")
                     existing_cols = [c[1] for c in cur.fetchall()]
@@ -294,6 +327,10 @@ def init_db() -> dict:
                         cur.execute("ALTER TABLE users ADD COLUMN status TEXT DEFAULT 'active';")
                     if "last_login" not in existing_cols:
                         cur.execute("ALTER TABLE users ADD COLUMN last_login DATETIME;")
+                    cur.execute("PRAGMA table_info(user_profiles);")
+                    prof_cols = [c[1] for c in cur.fetchall()]
+                    if "sprayer_capacity_l" not in prof_cols:
+                        cur.execute("ALTER TABLE user_profiles ADD COLUMN sprayer_capacity_l REAL DEFAULT 16.0;")
             except Exception as e:
                 logger.warning(f"Migration note: {e}")
 
@@ -462,12 +499,12 @@ def get_user_profile(user_id: str) -> dict:
         cur = conn.cursor()
         if driver == "postgres":
             cur.execute("""
-            SELECT state, district, village, soil_type, farm_size_acres, preferred_language, primary_crops, farming_type, irrigation_source
+            SELECT state, district, village, soil_type, farm_size_acres, preferred_language, primary_crops, farming_type, irrigation_source, sprayer_capacity_l
             FROM user_profiles WHERE user_id = %s;
             """, (user_id,))
         else:
             cur.execute("""
-            SELECT state, district, village, soil_type, farm_size_acres, preferred_language, primary_crops, farming_type, irrigation_source
+            SELECT state, district, village, soil_type, farm_size_acres, preferred_language, primary_crops, farming_type, irrigation_source, sprayer_capacity_l
             FROM user_profiles WHERE user_id = ?;
             """, (user_id,))
         p = cur.fetchone()
@@ -481,7 +518,8 @@ def get_user_profile(user_id: str) -> dict:
                 "preferred_language": "en",
                 "primary_crops": "",
                 "farming_type": "mixed",
-                "irrigation_source": "borewell"
+                "irrigation_source": "borewell",
+                "sprayer_capacity_l": 16.0,
             }
         return {
             "state": p[0] or "",
@@ -492,7 +530,8 @@ def get_user_profile(user_id: str) -> dict:
             "preferred_language": p[5] or "en",
             "primary_crops": p[6] or "",
             "farming_type": p[7] or "mixed",
-            "irrigation_source": p[8] or "borewell"
+            "irrigation_source": p[8] or "borewell",
+            "sprayer_capacity_l": float(p[9] or 16.0),
         }
 
 
@@ -509,6 +548,7 @@ def update_user_profile(user_id: str, data: dict) -> dict:
     primary_crops = str(data.get("primary_crops") or "")[:512]
     farming_type = str(data.get("farming_type") or "mixed")[:64]
     irrigation_source = str(data.get("irrigation_source") or "")[:128]
+    sprayer_capacity_l = float(data.get("sprayer_capacity_l") or 16.0)
 
     # Also update name in users table if passed
     if data.get("name"):
@@ -526,8 +566,8 @@ def update_user_profile(user_id: str, data: dict) -> dict:
             sql = """
             INSERT INTO user_profiles (
                 user_id, state, district, village, soil_type, farm_size_acres,
-                preferred_language, primary_crops, farming_type, irrigation_source, updated_at
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+                preferred_language, primary_crops, farming_type, irrigation_source, sprayer_capacity_l, updated_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
             ON CONFLICT (user_id) DO UPDATE SET
                 state = EXCLUDED.state,
                 district = EXCLUDED.district,
@@ -538,15 +578,16 @@ def update_user_profile(user_id: str, data: dict) -> dict:
                 primary_crops = EXCLUDED.primary_crops,
                 farming_type = EXCLUDED.farming_type,
                 irrigation_source = EXCLUDED.irrigation_source,
+                sprayer_capacity_l = EXCLUDED.sprayer_capacity_l,
                 updated_at = CURRENT_TIMESTAMP;
             """
-            cur.execute(sql, (user_id, state, district, village, soil_type, farm_size_acres, preferred_language, primary_crops, farming_type, irrigation_source))
+            cur.execute(sql, (user_id, state, district, village, soil_type, farm_size_acres, preferred_language, primary_crops, farming_type, irrigation_source, sprayer_capacity_l))
         else:
             sql = """
             INSERT INTO user_profiles (
                 user_id, state, district, village, soil_type, farm_size_acres,
-                preferred_language, primary_crops, farming_type, irrigation_source, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                preferred_language, primary_crops, farming_type, irrigation_source, sprayer_capacity_l, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT (user_id) DO UPDATE SET
                 state = excluded.state,
                 district = excluded.district,
@@ -557,9 +598,10 @@ def update_user_profile(user_id: str, data: dict) -> dict:
                 primary_crops = excluded.primary_crops,
                 farming_type = excluded.farming_type,
                 irrigation_source = excluded.irrigation_source,
+                sprayer_capacity_l = excluded.sprayer_capacity_l,
                 updated_at = CURRENT_TIMESTAMP;
             """
-            cur.execute(sql, (user_id, state, district, village, soil_type, farm_size_acres, preferred_language, primary_crops, farming_type, irrigation_source))
+            cur.execute(sql, (user_id, state, district, village, soil_type, farm_size_acres, preferred_language, primary_crops, farming_type, irrigation_source, sprayer_capacity_l))
         conn.commit()
 
     return get_user_profile(user_id)
@@ -849,6 +891,71 @@ def get_saved_advice(user_id: str) -> list:
     return items
 
 
+def create_dosage_record(user_id: str, crop: str, disease: str, calc_result: dict) -> dict:
+    """Persists an authoritative spray dosage calculation record."""
+    init_db()
+    conn, driver = get_connection()
+    did = f"dose_{int(time.time() * 1000)}"
+    res_json = json.dumps(calc_result)
+    pid = calc_result.get("product_id") or ""
+    pname = calc_result.get("product_name") or calc_result.get("formulation") or "Manual Calculation"
+    area = float(calc_result.get("field_area") or 0.0)
+    aunit = str(calc_result.get("area_unit") or "acres")
+    aha = float(calc_result.get("area_hectares") or 0.0)
+    tank = float(calc_result.get("tank_capacity") or 16.0)
+    with conn:
+        cur = conn.cursor()
+        if driver == "postgres":
+            cur.execute(
+                """
+                INSERT INTO dosage_calculations (id, user_id, product_id, product_name, crop, disease, field_area, area_unit, area_hectares, tank_capacity, result_json, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, CURRENT_TIMESTAMP);
+                """,
+                (did, user_id, pid, pname, str(crop or ""), str(disease or ""), area, aunit, aha, tank, res_json),
+            )
+        else:
+            cur.execute(
+                """
+                INSERT INTO dosage_calculations (id, user_id, product_id, product_name, crop, disease, field_area, area_unit, area_hectares, tank_capacity, result_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
+                """,
+                (did, user_id, pid, pname, str(crop or ""), str(disease or ""), area, aunit, aha, tank, res_json),
+            )
+        conn.commit()
+    return {"id": did, "user_id": user_id, "crop": crop, "disease": disease, "result": calc_result}
+
+
+def get_dosage_history(user_id: str, limit: int = 25) -> list:
+    """Retrieves saved spray dosage calculations for an authenticated user."""
+    init_db()
+    conn, driver = get_connection()
+    with conn:
+        cur = conn.cursor()
+        if driver == "postgres":
+            cur.execute(
+                "SELECT id, product_id, product_name, crop, disease, field_area, area_unit, area_hectares, tank_capacity, result_json, created_at FROM dosage_calculations WHERE user_id = %s ORDER BY created_at DESC LIMIT %s;",
+                (user_id, limit),
+            )
+        else:
+            cur.execute(
+                "SELECT id, product_id, product_name, crop, disease, field_area, area_unit, area_hectares, tank_capacity, result_json, created_at FROM dosage_calculations WHERE user_id = ? ORDER BY created_at DESC LIMIT ?;",
+                (user_id, limit),
+            )
+        rows = cur.fetchall()
+        cols = [desc[0] for desc in cur.description]
+    items = []
+    for r in rows:
+        d = dict(zip(cols, r))
+        d["created_at"] = str(d["created_at"])
+        if isinstance(d.get("result_json"), str):
+            try:
+                d["result_json"] = json.loads(d["result_json"])
+            except Exception:
+                pass
+        items.append(d)
+    return items
+
+
 def delete_saved_advice(user_id: str, advice_id: str) -> bool:
     """Deletes an advice item strictly owned by user_id."""
     init_db()
@@ -937,6 +1044,71 @@ def get_user_chat_conversations(user_id: str) -> list:
         if isinstance(d.get("messages"), str):
             try:
                 d["messages"] = json.loads(d["messages"])
+            except Exception:
+                pass
+        items.append(d)
+    return items
+
+
+def create_dosage_record(user_id: str, crop: str, disease: str, calc_result: dict) -> dict:
+    """Persists an authoritative spray dosage calculation record."""
+    init_db()
+    conn, driver = get_connection()
+    did = f"dose_{int(time.time() * 1000)}"
+    res_json = json.dumps(calc_result)
+    pid = calc_result.get("product_id") or ""
+    pname = calc_result.get("product_name") or calc_result.get("formulation") or "Manual Calculation"
+    area = float(calc_result.get("field_area") or 0.0)
+    aunit = str(calc_result.get("area_unit") or "acres")
+    aha = float(calc_result.get("area_hectares") or 0.0)
+    tank = float(calc_result.get("tank_capacity") or 16.0)
+    with conn:
+        cur = conn.cursor()
+        if driver == "postgres":
+            cur.execute(
+                """
+                INSERT INTO dosage_calculations (id, user_id, product_id, product_name, crop, disease, field_area, area_unit, area_hectares, tank_capacity, result_json, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, CURRENT_TIMESTAMP);
+                """,
+                (did, user_id, pid, pname, str(crop or ""), str(disease or ""), area, aunit, aha, tank, res_json),
+            )
+        else:
+            cur.execute(
+                """
+                INSERT INTO dosage_calculations (id, user_id, product_id, product_name, crop, disease, field_area, area_unit, area_hectares, tank_capacity, result_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
+                """,
+                (did, user_id, pid, pname, str(crop or ""), str(disease or ""), area, aunit, aha, tank, res_json),
+            )
+        conn.commit()
+    return {"id": did, "user_id": user_id, "crop": crop, "disease": disease, "result": calc_result}
+
+
+def get_dosage_history(user_id: str, limit: int = 25) -> list:
+    """Retrieves saved spray dosage calculations for an authenticated user."""
+    init_db()
+    conn, driver = get_connection()
+    with conn:
+        cur = conn.cursor()
+        if driver == "postgres":
+            cur.execute(
+                "SELECT id, product_id, product_name, crop, disease, field_area, area_unit, area_hectares, tank_capacity, result_json, created_at FROM dosage_calculations WHERE user_id = %s ORDER BY created_at DESC LIMIT %s;",
+                (user_id, limit),
+            )
+        else:
+            cur.execute(
+                "SELECT id, product_id, product_name, crop, disease, field_area, area_unit, area_hectares, tank_capacity, result_json, created_at FROM dosage_calculations WHERE user_id = ? ORDER BY created_at DESC LIMIT ?;",
+                (user_id, limit),
+            )
+        rows = cur.fetchall()
+        cols = [desc[0] for desc in cur.description]
+    items = []
+    for r in rows:
+        d = dict(zip(cols, r))
+        d["created_at"] = str(d["created_at"])
+        if isinstance(d.get("result_json"), str):
+            try:
+                d["result_json"] = json.loads(d["result_json"])
             except Exception:
                 pass
         items.append(d)

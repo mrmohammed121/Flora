@@ -21,19 +21,37 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+os.environ.setdefault("MALLOC_ARENA_MAX", "2")
 import json
+import logging
+import math
 import re
+import time
 import uuid
 import base64
+import urllib.parse
 import urllib.request
 from flask import Flask, request, jsonify, render_template, g
 from flask_cors import CORS
 from dotenv import load_dotenv
 import requests
 
-from predictor import get_predictor, BOTANICAL_HOSTS
 from recommendations import load_disease_database
-from vision_identifier import call_gemini_generate
+from description_engine import build_structured_diagnostic_description, validate_diagnostic_output
+from dosage_engine import get_verified_products, get_product_by_id, calculate_dosage_server
+from species_resolver import validate_canonical_identity
+
+def _get_predictor_module():
+    # Lazy import keeps Gunicorn master free of PyTorch/OpenCV (~150MB saved) until worker executes
+    import predictor as _pred_mod
+    return _pred_mod
+
+def get_predictor():
+    return _get_predictor_module().get_predictor()
+
+def call_gemini_generate(*args, **kwargs):
+    from vision_identifier import call_gemini_generate as _cgg
+    return _cgg(*args, **kwargs)
 from db import (
     check_db_connection,
     init_db,
@@ -52,7 +70,9 @@ from db import (
     get_saved_advice,
     delete_saved_advice,
     save_chat_conversation,
-    get_user_chat_conversations
+    get_user_chat_conversations,
+    create_dosage_record,
+    get_dosage_history,
 )
 from auth import (
     hash_password,
@@ -62,6 +82,7 @@ from auth import (
     optional_auth
 )
 
+logger = logging.getLogger("florascan.app")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(BASE_DIR)
 load_dotenv(os.path.join(ROOT_DIR, ".env"))
@@ -73,6 +94,33 @@ REPORTS_DIR = os.path.join(BASE_DIR, "reports")
 EVAL_METRICS_PATH = os.path.join(REPORTS_DIR, "evaluation_metrics.json")
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
+app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024  # 12 MB upload safety cap
+
+_ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+
+
+def _is_valid_image_magic(raw: bytes) -> bool:
+    """Checks common image container magic bytes before decoding."""
+    if not raw or len(raw) < 12:
+        return False
+    if raw.startswith(b"\xff\xd8\xff"):
+        return True  # JPEG
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True  # PNG
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return True  # WEBP
+    if raw[:2] == b"BM" or raw[:6] in (b"GIF87a", b"GIF89a"):
+        return True
+    return False
+
+
+@app.errorhandler(413)
+def handle_payload_too_large(_err):
+    return jsonify({
+        "success": False,
+        "status": "error",
+        "error": "Uploaded file exceeds 12 MB size limit.",
+    }), 413
 
 # Permissive CORS supporting credentials and dynamic origins
 CORS(
@@ -594,21 +642,32 @@ def remove_scan_record(scan_id):
 @app.route("/health", methods=["GET"])
 @app.route("/api/health", methods=["GET"])
 def health():
-    pred = get_predictor()
+    pred_mod = _get_predictor_module()
+    pred = pred_mod.get_predictor()
     ready = pred.is_ready()
+    alt_loaded = bool(getattr(pred, "alt_backbone", None) and getattr(pred.alt_backbone, "model", None) is not None)
+    alt_ver = (getattr(pred.alt_backbone, "meta", None) or {}).get("model_version") if alt_loaded else None
+    v1_ver = pred.metadata.get("model_version", "FloraScan-MobileNetV3-v1.0")
     return jsonify({
         "status": "ready" if ready else "initializing",
         "device": str(pred.device),
         "classes_count": len(pred.class_names),
         "classes": pred.class_names,
-        "supported_hosts": [h for h in BOTANICAL_HOSTS if h != "Background"],
-        "model_version": pred.metadata.get("model_version", "FloraScan-MobileNetV3-v1.0")
+        "supported_hosts": [h for h in pred_mod.BOTANICAL_HOSTS if h != "Background"],
+        "model_version": alt_ver or v1_ver,
+        "legacy_model_version": v1_ver,
+        "active_models": {
+            "v1_disease": pred.model is not None,
+            "v2_multitask": getattr(pred, "v2_model", None) is not None,
+            "alt_backbone": alt_loaded,
+        },
     })
 
 
 @app.route("/api/crops", methods=["GET"])
 def get_crops():
-    pred = get_predictor()
+    pred_mod = _get_predictor_module()
+    pred = pred_mod.get_predictor()
     crops = set()
     for c in pred.class_names:
         if "___" in c:
@@ -617,7 +676,7 @@ def get_crops():
                 crops.add(host)
     return jsonify({
         "crops": ["All"] + sorted(list(crops)),
-        "host_details": {k: v for k, v in BOTANICAL_HOSTS.items() if k != "Background"}
+        "host_details": {k: v for k, v in pred_mod.BOTANICAL_HOSTS.items() if k != "Background"}
     })
 
 
@@ -647,48 +706,46 @@ def model_info():
 
 
 def _build_diagnostic_report_markdown(result: dict) -> str:
-    """Formats a structured diagnostic markdown report strictly from observed prediction fields."""
+    """Formats a structured image-specific Phase 10 diagnostic markdown report."""
     crop = result.get("crop") or "Unknown"
-    sci = result.get("scientific_name") or "Information unavailable"
-    conf = result.get("confidence_percent", result.get("confidence", 0.0))
-    cat = (result.get("botanical_host") or {}).get("category") or "N/A"
-    disease = result.get("disease") or result.get("prediction") or "Information unavailable"
-    area = result.get("affected_area_pct", 0.0)
-    sev = result.get("severity") or "None"
-    symptoms = result.get("symptoms") or []
-    sym_str = "; ".join(symptoms[:3]) if isinstance(symptoms, list) and symptoms else "Information unavailable"
-    causes = result.get("causes") or "Information unavailable"
-    cultural = result.get("cultural_management") or []
-    cult_str = "; ".join(cultural[:2]) if isinstance(cultural, list) and cultural else (result.get("cultural_remedy") or "Information unavailable")
-    organic = result.get("organic_remedies") or []
-    org_str = "; ".join(organic[:2]) if isinstance(organic, list) and organic else (result.get("organic_remedy") or "Information unavailable")
-    chems = result.get("active_ingredients") or []
-    if result.get("is_healthy") or result.get("status") == "Healthy":
-        chem_lines = "- **Chemical Intervention:** Not required for healthy foliage."
-    elif result.get("chemical_treatments_allowed") and chems:
-        chem_lines = "\n".join(
-            f"- **{c.get('name', 'Verified Fungicide')}** ({c.get('frac_group', 'N/A')}): {c.get('dosage_knapsack', 'Follow label')} | **PHI:** {c.get('phi', 'Check label')} | **REI:** {c.get('rei', 'Check label')}"
-            for c in chems[:2]
-        )
-    else:
-        chem_lines = "- **Chemical Intervention:** Specific chemical treatment requires verification with a qualified agricultural expert and local product-label guidance."
-
+    sci = result.get("scientific_name") or "Unconfirmed"
+    host_conf = (result.get("botanical_host") or {}).get("confidence_percent")
+    conf = result.get("confidence_percent", result.get("confidence"))
+    disease = result.get("disease") or result.get("prediction") or "Not Assessed"
+    raw_area = result.get("affected_area_pct")
+    area_str = f"{raw_area}%" if raw_area is not None else (result.get("lesion_metrics") or {}).get("affected_area_note") or "Affected area could not be estimated reliably."
+    sev = result.get("severity") or "Not Assessed"
+    va = result.get("visual_analysis") or {}
+    vis_sym = result.get("visual_symptoms") or {}
+    obs_text = va.get("visible_characteristics") or result.get("description") or "No detailed visual observations recorded."
+    sym_desc = vis_sym.get("description") or "; ".join((result.get("symptoms") or [])[:4]) or "No specific abnormalities measured."
+    poss = result.get("possible_conditions") or []
+    poss_str = "; ".join(poss[:3]) if isinstance(poss, list) and poss else ("Verified healthy foliage" if result.get("is_healthy") else disease)
+    status = result.get("status") or "uncertain"
+    conf_line = f"Disease Confidence: {conf}%" if conf is not None else (f"Species Confidence: {host_conf}%" if host_conf is not None else f"Uncertainty: {va.get('identification_uncertainty', 'moderate')}")
+    next_step = (
+        "No chemical spray needed; maintain routine hygiene and watering."
+        if result.get("is_healthy") or status == "Healthy"
+        else ("Consult a local agronomist or capture multiple angles; disease classification is unavailable for this species." if not result.get("diagnosis_performed") else (result.get("cultural_remedy") or "Remove severely infected leaves and consult local extension guidance."))
+    )
     return (
-        "# PLANT HEALTH & DIAGNOSTIC REPORT\n\n"
-        "### 1. Specimen Identification\n"
-        f"- **Identified Crop / Host:** {crop} ({sci})\n"
-        f"- **Confidence:** {conf}%\n"
-        f"- **Crop Category:** {cat}\n\n"
-        "### 2. Primary Observations & Visual Symptoms\n"
-        f"- **Observed Foliar Symptoms:** {sym_str}\n"
-        f"- **Estimated Lesion Coverage:** {area}% (Severity: {sev})\n\n"
-        "### 3. Diagnosis & Causes\n"
-        f"- **Primary Condition:** {disease}\n"
-        f"- **Possible Causes:** {causes}\n\n"
-        "### 4. Recommended Treatment & Prevention\n"
-        f"- **Organic Controls:** {org_str}\n"
-        f"- **Cultural & Prevention:** {cult_str}\n"
-        f"{chem_lines}"
+        f"### PLANT IDENTIFICATION\n"
+        f"- **Species:** {crop} (*{sci}*) | Category: {(result.get('botanical_host') or {}).get('category', 'N/A')}\n\n"
+        f"### IMAGE OBSERVATIONS\n"
+        f"- {obs_text}\n\n"
+        f"### VISIBLE SYMPTOMS\n"
+        f"- **Summary:** {sym_desc}\n"
+        f"- **Spot Color / Distribution:** {vis_sym.get('spot_color', 'unspecified')} / {vis_sym.get('distribution', 'unspecified')}\n\n"
+        f"### POSSIBLE CONDITIONS\n"
+        f"- {poss_str}\n\n"
+        f"### DIAGNOSTIC STATUS\n"
+        f"- **{result.get('status_display') or status}** (`diagnosis_performed={bool(result.get('diagnosis_performed'))}`)\n\n"
+        f"### AFFECTED AREA\n"
+        f"- {area_str} (Severity: {sev})\n\n"
+        f"### CONFIDENCE\n"
+        f"- {conf_line}\n\n"
+        f"### RECOMMENDED NEXT STEP\n"
+        f"- {next_step}"
     )
 
 
@@ -778,7 +835,8 @@ def _format_prediction_response(result: dict) -> dict:
         or bool(result.get("unsupported"))
         or bool(result.get("is_ood"))
     )
-    if is_unreliable:
+    st = result.get("status")
+    if st == "non_plant":
         result["diagnostic_report_markdown"] = None
     elif not result.get("diagnostic_report_markdown"):
         result["diagnostic_report_markdown"] = _build_diagnostic_report_markdown(result)
@@ -812,17 +870,91 @@ def _format_prediction_response(result: dict) -> dict:
     else:
         norm_diag_status = "diseased"
 
+    sr = result.get("species_resolution") or {}
+    id_status = result.get("identification_status") or sr.get("identification_status") or sr.get("status")
+    resolved_prof = result.get("resolved_species") if isinstance(result.get("resolved_species"), dict) else sr.get("resolved_species_profile")
+    alt_preds = result.get("alternative_predictions") if isinstance(result.get("alternative_predictions"), list) else (sr.get("alternative_predictions") or [])
+
+    # Runtime taxonomy consistency guard: reject any mixed/contradictory identity into 'uncertain'
+    if id_status in ("verified", "probable", "unsupported") and resolved_prof is None:
+        raw_c_check = str(result.get("crop") or "").strip()
+        raw_s_check = str(host_info.get("botanical_name") or result.get("scientific_name") or "").strip()
+        ok_tax, prof_tax = validate_canonical_identity(
+            common_name=raw_c_check,
+            scientific_name=raw_s_check,
+            genus=host_info.get("genus"),
+            family=host_info.get("family"),
+            category=va.get("plant_category") or host_info.get("category"),
+        )
+        if ok_tax and isinstance(prof_tax, dict):
+            resolved_prof = prof_tax
+        else:
+            id_status = "uncertain"
+            is_unreliable = True
+            norm_diag_status = "uncertain"
+    elif isinstance(resolved_prof, dict):
+        ok_tax, prof_tax = validate_canonical_identity(
+            common_name=resolved_prof.get("common_name"),
+            scientific_name=resolved_prof.get("scientific_name"),
+            genus=resolved_prof.get("genus"),
+            family=resolved_prof.get("family"),
+            category=resolved_prof.get("category"),
+        )
+        if not ok_tax:
+            resolved_prof = None
+            id_status = "uncertain"
+            is_unreliable = True
+            norm_diag_status = "uncertain"
+
+    if not id_status:
+        id_status = "invalid_image" if st == "non_plant" else ("uncertain" if is_unreliable else "verified")
+    if id_status in ("uncertain", "invalid_image"):
+        resolved_prof = None
+    assert not (id_status == "verified" and resolved_prof is None), "Verified status must have canonical resolved_species"
+
+    manual_verif = bool(result.get("requires_manual_verification", id_status in ("uncertain", "invalid_image")))
+
+    plant_display_name = (
+        resolved_prof["common_name"]
+        if resolved_prof
+        else ("No Plant Detected" if st == "non_plant" else "Uncertain Plant")
+    )
+    plant_display_sci = (
+        resolved_prof["scientific_name"]
+        if resolved_prof
+        else ("N/A" if st == "non_plant" else "Unconfirmed")
+    )
+    plant_display_cat = (
+        resolved_prof["category"]
+        if resolved_prof
+        else ("Non-Plant" if st == "non_plant" else "Unconfirmed")
+    )
+
     result["success"] = st != "error"
+    result["identification_status"] = id_status
+    result["resolved_species"] = resolved_prof
+    result["alternative_predictions"] = alt_preds
+    result["requires_manual_verification"] = manual_verif
+    result["crop"] = plant_display_name if (id_status == "uncertain" or resolved_prof) else (result.get("crop") or "Unknown")
     result["plant"] = {
-        "name": result.get("crop") or "Unknown",
-        "scientific_name": host_info.get("botanical_name") or result.get("scientific_name") or "Unconfirmed",
-        "category": va.get("plant_category") or host_info.get("category") or "Plant Specimen",
+        "name": plant_display_name,
+        "scientific_name": plant_display_sci,
+        "genus": resolved_prof.get("genus") if resolved_prof else ("N/A" if st == "non_plant" else "Unconfirmed"),
+        "family": resolved_prof.get("family") if resolved_prof else ("Non-Plant" if st == "non_plant" else "Unconfirmed"),
+        "category": plant_display_cat,
         "content_type": va.get("image_content_type") or ("leaf" if result.get("is_leaf", True) else "non_plant"),
         "confidence": round(float(raw_plant_conf) / 100.0, 4) if raw_plant_conf is not None else None,
         "uncertainty": va.get("identification_uncertainty") or host_info.get("uncertainty"),
         "source": va.get("identification_source") or host_info.get("source") or "MobileNetV3-Small",
         "supported": is_supported,
     }
+    if isinstance(result.get("botanical_host"), dict):
+        result["botanical_host"]["host"] = plant_display_name
+        result["botanical_host"]["botanical_name"] = plant_display_sci
+        result["botanical_host"]["genus"] = result["plant"]["genus"]
+        result["botanical_host"]["family"] = result["plant"]["family"]
+        if id_status in ("uncertain", "invalid_image") or not result["botanical_host"].get("category"):
+            result["botanical_host"]["category"] = plant_display_cat
     result["diagnosis"] = {
         "performed": bool(result.get("diagnosis_performed", False)),
         "disease": result.get("disease") or result.get("prediction") or "Not Assessed",
@@ -843,6 +975,254 @@ def _format_prediction_response(result: dict) -> dict:
         if not is_unreliable
         else None
     )
+
+    # Explicit Section 16 structured top-level metadata fields
+    model_meta = result.get("model_metadata") or {}
+    id_src = result["plant"]["source"]
+    result["image_content_type"] = result["plant"]["content_type"]
+    result["plant_detected"] = va.get("plant_detected", "yes" if result["plant"]["name"] not in ("No Plant Detected", "Uncertain Plant", "Unknown") else "uncertain")
+    result["plant_common_name"] = result["plant"]["name"]
+    result["plant_category"] = result["plant"]["category"]
+    result["identification_source"] = id_src
+    result["identification_uncertainty"] = result["plant"]["uncertainty"] or "unknown"
+    result["species_model_version"] = "Gemini-Visual-StageA" if "Gemini" in id_src else model_meta.get("model_version", "FloraScan-MobileNetV3-v1.0")
+    result["disease_diagnosis_supported"] = is_supported
+    result["disease_diagnosis_performed"] = bool(result.get("diagnosis_performed", False))
+    result["disease_prediction"] = result.get("disease") if result["disease_diagnosis_performed"] else None
+    result["disease_model_version"] = model_meta.get("model_version", "FloraScan-MobileNetV3-v1.0")
+    result["processing_time_ms"] = (result.get("timing_profiling_ms") or {}).get("total_pipeline_ms")
+
+    # Canonical Phase 11 & Phase 12 unified structured API response
+    result["species"] = result["plant"]["name"]
+    result["species_confidence"] = result["plant"]["confidence"]
+    result["health_status"] = norm_diag_status
+    result["disease_confidence"] = result["diagnosis"]["confidence"]
+    result["affected_area_percentage"] = result.get("affected_area_pct")
+    result["affected_area_note"] = (result.get("lesion_metrics") or {}).get("affected_area_note")
+    result["supported_species"] = is_supported
+    result["uncertain"] = bool(is_unreliable or result.get("is_ood", False))
+    result["model_version"] = model_meta.get("model_version", "FloraScan-MobileNetV3-v1.0")
+
+    lm = result.get("lesion_metrics") or {}
+    det_stat = result.get("detection_status") or ("detected" if result.get("leaf_detected") else ("visible_in_vision_segmentation_unsuccessful" if result.get("is_leaf") else "not_detected"))
+    if not result.get("leaf_detected") and result["plant"]["content_type"] == "leaf":
+        det_stat = "visible_in_vision_segmentation_unsuccessful"
+
+    result["scan_id"] = result.get("scan_id") or result.get("request_id") or ""
+    result["image_valid"] = st not in ("error", "insufficient_quality")
+    result["leaf_detection"] = {
+        "status": det_stat,
+        "confidence": result.get("detection_confidence") if result.get("leaf_detected") else None,
+        "leaf_count": result.get("leaf_count", 0),
+        "message": (
+            "Leaf visible, but automated segmentation was unsuccessful."
+            if det_stat == "visible_in_vision_segmentation_unsuccessful"
+            else ("Leaf detected." if result.get("leaf_detected") else "No leaf detected.")
+        ),
+    }
+    result["species_identification"] = {
+        "species": result["plant"]["name"],
+        "scientific_name": result["plant"]["scientific_name"],
+        "source": "vision_model" if "Gemini" in str(id_src) else "offline_cnn",
+        "confidence": result["plant"]["confidence"],
+        "verified": bool(not is_unreliable and result["plant"]["confidence"] is not None),
+    }
+    if "offline_model" not in result:
+        result["offline_model"] = {
+            "supported": is_supported,
+            "prediction_usable": bool(result.get("diagnosis_performed", False) and not result.get("is_ood")),
+        }
+    if "visual_symptoms" not in result:
+        result["visual_symptoms"] = (va.get("visual_symptoms") or {"description": result.get("description") or ""})
+    result["disease_analysis"] = {
+        "status": "diagnosed" if result["diagnosis"]["performed"] else ("classification_unavailable" if st in ("unsupported_species", "identification_only") else "uncertain"),
+        "predicted_disease": result["diagnosis"]["disease"] if result["diagnosis"]["performed"] else None,
+        "confidence": result["diagnosis"]["confidence"],
+        "reason": result.get("safety_message") or ("Disease classification completed." if result["diagnosis"]["performed"] else "Species not supported by the validated disease classifier."),
+    }
+    result["affected_area"] = {
+        "percentage": result.get("affected_area_pct"),
+        "status": "measured" if result.get("affected_area_pct") is not None else "not_reliably_measured",
+        "note": lm.get("affected_area_note"),
+    }
+    result["uncertainty"] = {
+        "status": "confident" if (not is_unreliable and (result["diagnosis"]["confidence"] or 0) >= 0.8) else ("diagnosis_unavailable" if st in ("unsupported_species", "identification_only") else (va.get("identification_uncertainty") or "moderate")),
+        "level": va.get("identification_uncertainty") or "moderate",
+        "reason": va.get("uncertainty_reason") or "",
+    }
+
+    # Populate & validate exact Section 6 structured description engine output
+    structured_desc = build_structured_diagnostic_description(result, cv_obs=result.get("cv_observations"))
+    # Merge without dropping legacy disease_analysis helper keys (`status`, `reason`)
+    merged_da = dict(result.get("disease_analysis") or {})
+    merged_da.update(structured_desc["disease_analysis"])
+    result["plant_identification"] = structured_desc["plant_identification"]
+    result["image_observations"] = structured_desc["image_observations"]
+    result["symptom_analysis"] = structured_desc["symptom_analysis"]
+    result["disease_analysis"] = merged_da
+    result["final_description"] = structured_desc["final_description"]
+    result["quality_validation"] = validate_diagnostic_output(result)
+    if result.get("status") != "non_plant" and not result.get("diagnosis_performed"):
+        result["diagnostic_report_markdown"] = result["final_description"]["detailed_analysis"]
+
+    # Unified Phase 7 comprehensive report contract (non-breaking additive fields)
+    is_healthy_res = bool(result.get("is_healthy") or st == "Healthy")
+    area_reliable = bool(lm.get("affected_area_reliable") and lesion_pct is not None)
+    if st == "non_plant" or result.get("is_ood"):
+        sev_class, sev_method, sev_note = "Unknown", "not_applicable", "No identifiable plant leaf detected."
+    elif is_healthy_res:
+        sev_class, sev_method, sev_note = "Healthy", "model_and_visual_inspection", "Foliage appears healthy without significant lesion coverage."
+    elif area_reliable:
+        pct_val = float(lesion_pct)
+        sev_class = "Mild" if pct_val < 5.0 else ("Moderate" if pct_val < 15.0 else ("Severe" if pct_val < 35.0 else "Critical"))
+        sev_method = "opencv_hsv_lesion_segmentation"
+        sev_note = f"Estimated ~{pct_val}% affected leaf lamina via segmented HSV lesion thresholding."
+    else:
+        sev_class = "Unknown"
+        sev_method = "unavailable"
+        sev_note = "Severity could not be reliably estimated from this image."
+
+    # Propagate accurate severity label (never equate CNN confidence to severity)
+    if not is_healthy_res and sev_class != "Unknown":
+        result["severity"] = sev_class
+    elif st in ("uncertain", "unsupported_species", "identification_only", "leaf_required", "non_plant", "insufficient_quality") and not area_reliable:
+        result["severity"] = "Unknown"
+
+    plant_name = result["plant"]["name"]
+    plant_fam = result.get("plant_family") or va.get("plant_category") or "Not available"
+    imm_actions = result.get("immediate_actions") or (
+        [] if st == "non_plant"
+        else [
+            f"Inspect nearby plants of {plant_name} for similar foliar discoloration or lesions.",
+            "Remove severely spotted lower leaves carefully and avoid overhead watering while wet.",
+            "Capture a clear close-up photo in natural daylight or consult your local Krishi Vigyan Kendra (KVK).",
+        ]
+    )
+    bio_list = result.get("organic_remedies") or (
+        [] if (st == "non_plant" or is_healthy_res)
+        else ["Prioritize field sanitation and consult local agricultural extension guidance before applying biologicals (e.g., Bacillus subtilis / Neem oil)."]
+    )
+    prev_list = result.get("prevention") or result.get("cultural_management") or (
+        [] if st == "non_plant"
+        else [
+            "Water at root level in early morning to minimize overnight leaf wetness.",
+            "Ensure adequate plant spacing, soil drainage, and clean pruning tool hygiene.",
+        ]
+    )
+    follow_up_info = result.get("follow_up") or {
+        "monitoring_schedule": "Re-inspect affected foliage every 3–5 days for new lesions or yellowing.",
+        "signs_of_improvement": "New shoots remain clean without spreading spots or marginal necrosis.",
+        "signs_of_worsening": "Rapid lesion expansion, defoliation, or stem/fruit involvement.",
+        "when_to_recheck": "Re-scan after 5–7 days with a clear close-up leaf photograph.",
+        "expert_intervention": "Consult a qualified plant pathologist or KVK specialist if disorder persists or spreads.",
+    }
+    dis_cat = result.get("disease_category") or (
+        "Healthy" if is_healthy_res else ("Unknown" if not result.get("diagnosis_performed") else "Fungal")
+    )
+    rep_id = f"FS-{str(result.get('scan_id') or uuid.uuid4().hex[:8]).upper()}"
+    rep_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    result["report_id"] = rep_id
+    result["analysis_timestamp"] = rep_ts
+    result["plant_family"] = plant_fam
+    result["disease_category"] = dis_cat
+    result["disease_info"] = {
+        "name": result["diagnosis"]["disease"] if result.get("diagnosis_performed") else (result.get("disease") or "Requires Verification"),
+        "category": dis_cat,
+        "confidence": result["diagnosis"]["confidence"],
+        "pathogen": result.get("scientific_name") if result.get("diagnosis_performed") else "Not confirmed",
+        "symptoms": structured_desc["symptom_analysis"]["symptoms_detected"] or result.get("symptoms") or [],
+        "causes": [result.get("causes")] if isinstance(result.get("causes"), str) and result.get("causes") else (result.get("alternative_explanations") or []),
+        "environmental_conditions": result.get("environmental_conditions") or "Requires local weather and field inspection.",
+        "transmission": result.get("transmission") or "Depends on confirmed causal agent.",
+        "progression": result.get("progression") or structured_desc["disease_analysis"].get("diagnostic_status", "Unknown"),
+        "crop_impact": result.get("crop_impact") or "Potential loss of vigor if unchecked; confirm with field observation.",
+    }
+    result["severity_analysis"] = {
+        "classification": sev_class,
+        "affected_area_percentage": lesion_pct if area_reliable else None,
+        "method": sev_method,
+        "confidence": round(float(result["segmentation_quality_score"]), 3) if result.get("segmentation_quality_score") is not None else None,
+        "urgency": "High" if sev_class in ("Severe", "Critical") else ("Moderate" if sev_class == "Moderate" else ("Low" if sev_class in ("Mild", "Healthy") else "Requires inspection")),
+        "note": sev_note,
+    }
+    result["treatment"] = {
+        "immediate_actions": imm_actions,
+        "biological": bio_list,
+        "chemical": active_ingredients if result.get("chemical_treatments_allowed") else [],
+        "prevention": prev_list,
+        "follow_up": follow_up_info,
+    }
+    verified_calc_prods = (
+        get_verified_products(
+            crop=result.get("crop"),
+            disease=result.get("disease"),
+            class_key=result.get("class_key"),
+        )
+        if result.get("chemical_treatments_allowed")
+        else []
+    )
+    if verified_calc_prods and active_ingredients:
+        # Enrich existing active_ingredients cards in-place with product_id, formulation, and verified rates
+        by_name = {p["active_ingredient"].lower(): p for p in verified_calc_prods}
+        for ing in active_ingredients:
+            key_n = str(ing.get("name") or "").split("(")[0].strip().lower()
+            matched = by_name.get(key_n)
+            if matched:
+                ing["product_id"] = matched["product_id"]
+                ing["formulation"] = matched["formulation"]
+                ing["concentration"] = matched["concentration"]
+                ing["application_rate"] = matched["application_rate"]
+                ing["rate_unit"] = matched["rate_unit"]
+                ing["regulatory_status"] = matched["regulatory_status"]
+
+    result["chemical_calculator"] = {
+        "available": bool(result.get("chemical_treatments_allowed") and (verified_calc_prods or active_ingredients)),
+        "crop": result["plant"]["name"],
+        "disease": result["diagnosis"]["disease"] if result["diagnosis"]["performed"] else "Requires Verification",
+        "diagnosis_status": (result.get("species_resolution") or {}).get("status") or norm_diag_status,
+        "verified_products": verified_calc_prods if verified_calc_prods else (active_ingredients if result.get("chemical_treatments_allowed") else []),
+        "safety_notice": "Calculations are based on the selected product's verified label instructions. Always follow local regulations and the product label.",
+    }
+    result["agricultural_centers"] = result.get("agricultural_centers") or {
+        "location_permission": "not_requested",
+        "results": [],
+    }
+    src_list = [s for s in [result.get("source"), "ICAR / KVK Agricultural Extension Practices"] if s]
+    result["sources"] = list(dict.fromkeys(src_list))
+
+    # Section 11 unified canonical contract keys (non-breaking additive alignment)
+    result["species"] = result["plant"]["name"]
+    result["species_scientific_name"] = result["plant"]["scientific_name"]
+    result["species_confidence"] = result["plant"]["confidence"]
+    result["species_status"] = result.get("species_status") or sr.get("species_status") or (
+        "INVALID" if id_status == "invalid_image"
+        else ("UNCERTAIN" if id_status == "uncertain" else ("CONFIRMED" if id_status == "verified" else "PROBABLE"))
+    )
+    result["species_candidates"] = result.get("species_candidates") or sr.get("species_candidates") or alt_preds
+    result["disease_status"] = result.get("disease_status") or (
+        "INVALID" if st == "non_plant"
+        else (
+            "CONFIRMED"
+            if (result["diagnosis"]["performed"] and result["species_status"] == "CONFIRMED" and st in ("confirmed", "Healthy"))
+            else ("PROBABLE" if result["diagnosis"]["performed"] else "UNCERTAIN")
+        )
+    )
+    result["disease_candidates"] = result.get("disease_candidates") or []
+    result["visible_symptoms"] = (
+        structured_desc["symptom_analysis"]["symptoms_detected"]
+        or result.get("symptoms")
+        or ([mode2_vis] if (mode2_vis := (result.get("visual_symptoms") or {}).get("description")) else [])
+    )
+    result["diagnosis_description"] = result["final_description"]["summary"] or result.get("description") or ""
+    me = dict(result.get("model_evidence") or sr.get("model_evidence") or {})
+    if result.get("morphology"):
+        me.setdefault("cv_morphology", result.get("morphology"))
+    if sr.get("compatibility") and "species_disease_compatibility" not in me:
+        me["species_disease_compatibility"] = sr.get("compatibility")
+    result["model_evidence"] = me
+    result["verification_required"] = bool(result.get("verification_required", manual_verif or result["species_status"] != "CONFIRMED" or result["disease_status"] != "CONFIRMED"))
+    result["uncertainty_reason"] = result.get("uncertainty_reason") or sr.get("reason") or (va.get("uncertainty_reason") or "")
     return result
 
 
@@ -882,13 +1262,40 @@ def predict():
             or uuid.uuid4().hex[:12]
         )
         filename = file.filename or "uploaded_image"
+        ext = os.path.splitext(filename.lower())[1]
+        if ext and ext not in _ALLOWED_EXTENSIONS:
+            return jsonify({
+                "success": False,
+                "status": "error",
+                "error": f"Unsupported file format '{ext}'. Upload a JPEG, PNG, or WEBP leaf image.",
+            }), 400
         img_bytes = file.read()
         if len(img_bytes) == 0:
-            return jsonify({"error": "Uploaded image file is empty.", "status": "error", "request_id": request_id}), 400
+            return jsonify({"success": False, "error": "Uploaded image file is empty.", "status": "error", "request_id": request_id}), 400
+        if not _is_valid_image_magic(img_bytes):
+            return jsonify({
+                "success": False,
+                "status": "error",
+                "request_id": request_id,
+                "error": "Unsupported or invalid image binary. Please upload a valid JPEG, PNG, or WEBP image.",
+            }), 400
+
+        extra_files = request.files.getlist("extra_files")
+        extra_organs = request.form.getlist("extra_organs")
+        extra_images = []
+        for idx_ef, ef in enumerate(extra_files[:3]):
+            if ef and ef.filename:
+                eb = ef.read()
+                if eb:
+                    organ = extra_organs[idx_ef] if idx_ef < len(extra_organs) else f"view_{idx_ef + 2}"
+                    extra_images.append({"organ": organ, "bytes": eb})
+
+        raw_leaf_id = request.form.get("selected_leaf_id") or request.args.get("selected_leaf_id")
+        selected_leaf_id = int(raw_leaf_id) if (raw_leaf_id and str(raw_leaf_id).isdigit()) else None
 
         print(
             f"[FloraScan API] /predict received request_id={request_id} "
-            f"filename={filename!r} size_bytes={len(img_bytes)} crop={crop!r}",
+            f"filename={filename!r} size_bytes={len(img_bytes)} extra_views={len(extra_images)} leaf_id={selected_leaf_id} crop={crop!r}",
             flush=True,
         )
         # Execute 2-tier hierarchical inference pipeline
@@ -898,6 +1305,8 @@ def predict():
             clarification_answer=clarification_answer,
             request_id=request_id,
             filename=filename,
+            extra_images=extra_images,
+            selected_leaf_id=selected_leaf_id,
         )
 
         if "error" in result and result.get("status") == "error":
@@ -1110,7 +1519,7 @@ def api_chat():
             f"- Detected Disease: {diagnosis_data.get('disease')}\n"
             f"- Confidence: {diagnosis_data.get('confidence')}%\n"
             f"- Severity: {diagnosis_data.get('severity', 'Moderate')}\n"
-            f"- Affected Area: {diagnosis_data.get('affected_area_pct', 0)}%\n"
+            f"- Affected Area: {diagnosis_data.get('affected_area_pct') if diagnosis_data.get('affected_area_pct') is not None else 'Not reliably estimated'}%\n"
             f"- Organic Remedy: {diagnosis_data.get('organic_remedy', '')}\n"
             f"Ground your advice directly on this active scan if the farmer asks about 'this leaf' or 'my scan'.]"
         )
@@ -1175,7 +1584,7 @@ def api_chat():
     if diagnosis_data and diagnosis_data.get("disease"):
         fallback_reply += (
             f"\n\n**Regarding your active scan of {diagnosis_data.get('disease')} on {diagnosis_data.get('crop')}:**\n"
-            f"- Severity: {diagnosis_data.get('severity', 'Moderate')} ({diagnosis_data.get('affected_area_pct', 0)}% affected surface)\n"
+            f"- Severity: {diagnosis_data.get('severity', 'Moderate')} ({diagnosis_data.get('affected_area_pct') if diagnosis_data.get('affected_area_pct') is not None else 'Unreliable'}% affected surface)\n"
             f"- Prescribed Organic Care: {diagnosis_data.get('organic_remedy', 'Apply biological foliar sprays and remove infected leaf debris.')}"
         )
 
@@ -1252,11 +1661,17 @@ def api_verify():
     reply, err = call_gemini_api(contents, response_mime_type="application/json")
     if reply:
         try:
-            cleaned = re.sub(r"^```(?:json)?\s*", "", reply.strip(), flags=re.IGNORECASE)
-            cleaned = re.sub(r"```$", "", cleaned.strip()).strip()
-            parsed = json.loads(cleaned)
-            if isinstance(parsed, list) and parsed:
-                parsed = parsed[0]
+            from vision_identifier import _extract_json_object
+            parsed = _extract_json_object(reply)
+            if not parsed:
+                raise ValueError("Invalid JSON")
+            # Never emit contradictory "agrees: true (low uncertainty)" when disease classification was unsupported/unavailable
+            diag_performed = bool(diagnosis_data.get("diagnosis_performed", False))
+            diag_status = str(diagnosis_data.get("status") or "").lower()
+            if not diag_performed or diag_status in ("unsupported_species", "identification_only", "uncertain", "non_plant", "leaf_required"):
+                parsed["agrees"] = False
+                if str(parsed.get("uncertainty") or "").lower() == "low" and diag_status in ("unsupported_species", "uncertain"):
+                    parsed["uncertainty"] = (diagnosis_data.get("visual_analysis") or {}).get("identification_uncertainty") or "moderate"
             parsed["success"] = True
             return jsonify(parsed)
         except Exception:
@@ -1266,6 +1681,230 @@ def api_verify():
         "success": False,
         "error": err or "Multimodal vision verification service is temporarily unavailable."
     }), 503
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    dlat = math.radians(lat2 - lat1)
+    dlon = math.radians(lon2 - lon1)
+    a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
+    return round(2 * r * math.asin(math.sqrt(max(0.0, min(1.0, a)))), 2)
+
+
+@app.route("/api/centers", methods=["GET", "POST"])
+def find_agricultural_centers():
+    """
+    Retrieves nearby real agricultural extension centers, KVKs, labs, and input suppliers
+    via OpenStreetMap Nominatim + Overpass API without fabricating center names or distances.
+    """
+    payload = request.get_json(silent=True) or {} if request.method == "POST" else {}
+    src_args = {**request.args.to_dict(), **payload}
+
+    raw_lat = src_args.get("lat")
+    raw_lon = src_args.get("lon")
+    city = (src_args.get("city") or "").strip()
+    district = (src_args.get("district") or "").strip()
+    state = (src_args.get("state") or "").strip()
+    pincode = (src_args.get("pincode") or "").strip()
+
+    location_parts = [p for p in [city, district, state, pincode] if p]
+    manual_query = ", ".join(location_parts)
+
+    lat = lon = None
+    location_source = None
+    if raw_lat is not None and raw_lon is not None:
+        try:
+            lat, lon = float(raw_lat), float(raw_lon)
+            if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+                raise ValueError("Out of bounds")
+            location_source = "gps"
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": "Invalid latitude/longitude coordinates."}), 400
+    elif manual_query:
+        try:
+            nom_res = requests.get(
+                "https://nominatim.openstreetmap.org/search",
+                params={"q": manual_query, "format": "jsonv2", "limit": 1},
+                headers={"User-Agent": "FloraScanAI/1.0 (agricultural-extension-lookup)"},
+                timeout=5,
+            )
+            if nom_res.ok and nom_res.json():
+                hit = nom_res.json()[0]
+                lat, lon = float(hit["lat"]), float(hit["lon"])
+                location_source = "manual_geocoded"
+        except Exception:
+            lat = lon = None
+            location_source = "manual_text_only"
+        if location_source is None:
+            location_source = "manual_text_only"
+    else:
+        return jsonify({
+            "success": False,
+            "error": "Provide device coordinates (lat, lon) or manual location details (city, district, state, or PIN code)."
+        }), 400
+
+    # Build verified Maps category search links (never fabricated center records)
+    maps_anchor = f"@{lat},{lon},13z" if (lat is not None and lon is not None) else ""
+    loc_suffix = f" near {manual_query}" if manual_query and lat is None else ""
+    maps_links = [
+        {"label": "Krishi Vigyan Kendra (KVK) & Extension Centers", "category": "Extension / KVK", "url": f"https://www.google.com/maps/search/{urllib.parse.quote('Krishi Vigyan Kendra agricultural extension' + loc_suffix)}/{maps_anchor}"},
+        {"label": "Plant Disease Diagnostic Laboratories", "category": "Diagnostic Lab", "url": f"https://www.google.com/maps/search/{urllib.parse.quote('plant pathology clinic agricultural university' + loc_suffix)}/{maps_anchor}"},
+        {"label": "Licensed Fertilizer & Agrochemical Dealers", "category": "Input Supplier", "url": f"https://www.google.com/maps/search/{urllib.parse.quote('licensed agricultural fertilizer pesticide store' + loc_suffix)}/{maps_anchor}"},
+    ]
+
+    results = []
+    retrieval_status = "lookup_unavailable" if lat is None else "no_results"
+    note = None
+
+    if lat is not None and lon is not None:
+        radius_m = 15000
+        overpass_q = f"""
+        [out:json][timeout:6];
+        (
+          nwr["shop"~"^(agrarian|farm|garden_centre)$"](around:{radius_m},{lat},{lon});
+          nwr["office"~"^(government|agricultural)$"]["name"~"Agri|Krishi|KVK|Horticulture|Soil|Seed",i](around:{radius_m},{lat},{lon});
+          nwr["name"~"Krishi|KVK|Agricultural|Horticulture|Fertilizer|Pesticide|Agro|Seed",i](around:{radius_m},{lat},{lon});
+        );
+        out center 25;
+        """
+        try:
+            ov = requests.post(
+                "https://overpass-api.de/api/interpreter",
+                data={"data": overpass_q},
+                headers={"User-Agent": "FloraScanAI/1.0 (agricultural-extension-lookup)"},
+                timeout=7,
+            )
+            if ov.ok:
+                elements = ov.json().get("elements", [])
+                seen = set()
+                for el in elements:
+                    tags = el.get("tags") or {}
+                    name = (tags.get("name") or "").strip()
+                    if not name or name.lower() in seen:
+                        continue
+                    el_lat = el.get("lat") or (el.get("center") or {}).get("lat")
+                    el_lon = el.get("lon") or (el.get("center") or {}).get("lon")
+                    if el_lat is None or el_lon is None:
+                        continue
+                    seen.add(name.lower())
+                    addr_parts = [tags.get(k) for k in ("addr:housenumber", "addr:street", "addr:suburb", "addr:city", "addr:district", "addr:state", "addr:postcode") if tags.get(k)]
+                    addr = ", ".join(addr_parts) or tags.get("addr:full") or manual_query or "Address not listed in OpenStreetMap"
+                    phone = tags.get("phone") or tags.get("contact:phone") or None
+                    hours = tags.get("opening_hours") or None
+                    nl = name.lower()
+                    if any(k in nl for k in ("kvk", "krishi vigyan", "extension", "government", "university", "research", "office")):
+                        cat = "Agricultural Extension / KVK"
+                    elif any(k in nl for k in ("lab", "clinic", "soil", "pathology")):
+                        cat = "Diagnostic Laboratory"
+                    else:
+                        cat = "Agricultural Supply / Input Dealer"
+                    results.append({
+                        "name": name,
+                        "category": cat,
+                        "address": addr,
+                        "distance_km": _haversine_km(lat, lon, float(el_lat), float(el_lon)),
+                        "phone": phone,
+                        "opening_hours": hours,
+                        "lat": float(el_lat),
+                        "lon": float(el_lon),
+                        "maps_url": f"https://www.google.com/maps/search/?api=1&query={el_lat},{el_lon}",
+                        "source": "OpenStreetMap Overpass",
+                    })
+                results.sort(key=lambda x: x["distance_km"])
+                results = results[:12]
+                retrieval_status = "found" if results else "no_results"
+                if not results:
+                    note = "No mapped agricultural centers found in OpenStreetMap within 15 km. Use the verified Google Maps searches below."
+            else:
+                retrieval_status = "lookup_unavailable"
+                note = "OpenStreetMap directory lookup temporarily unavailable; use the verified Google Maps searches below."
+        except Exception:
+            retrieval_status = "lookup_unavailable"
+            note = "OpenStreetMap lookup timed out or unreachable; use the verified Google Maps searches below."
+    else:
+        note = "Could not resolve coordinates for the entered location automatically; use the location-based Google Maps links below."
+
+    return jsonify({
+        "success": True,
+        "status": retrieval_status,
+        "location_source": location_source,
+        "query": manual_query or None,
+        "coordinates": {"lat": lat, "lon": lon} if lat is not None and lon is not None else None,
+        "results": results,
+        "maps_links": maps_links,
+        "note": note,
+    })
+
+
+@app.route("/api/agriculture/products", methods=["GET"])
+def api_agriculture_products():
+    """Returns verified crop- and disease-specific agricultural products from server registry."""
+    crop = request.args.get("crop")
+    disease = request.args.get("disease")
+    class_key = request.args.get("class_key")
+    prods = get_verified_products(crop=crop, disease=disease, class_key=class_key)
+    return jsonify({"success": True, "count": len(prods), "products": prods})
+
+
+@app.route("/api/agriculture/products/<product_id>", methods=["GET"])
+def api_agriculture_product_detail(product_id):
+    """Returns a single verified agricultural product label record by product_id."""
+    prod = get_product_by_id(product_id)
+    if not prod:
+        return jsonify({"success": False, "error": "Verified agricultural product not found."}), 404
+    return jsonify({"success": True, "product": prod})
+
+
+@app.route("/api/agriculture/dosage/calculate", methods=["POST"])
+@optional_auth
+def api_agriculture_dosage_calculate():
+    """Authoritative server Decimal dosage calculation (enforces backend product registry)."""
+    data = request.get_json(silent=True) or {}
+    try:
+        calc_res = calculate_dosage_server(
+            field_area=data.get("field_area"),
+            area_unit=data.get("area_unit", "acres"),
+            product_id=data.get("product_id"),
+            rate_mode=data.get("rate_mode", "knapsack"),
+            application_rate=data.get("application_rate"),
+            rate_unit=data.get("rate_unit"),
+            spray_volume_l_per_ha=data.get("spray_volume_l_per_ha"),
+            tank_capacity=data.get("tank_capacity", 16),
+            product_price=data.get("product_price"),
+            price_unit=data.get("price_unit", "per_liter"),
+            package_size=data.get("package_size", 1000),
+            formulation=data.get("formulation"),
+            max_rate_per_ha=data.get("max_rate_per_ha"),
+        )
+    except ValueError as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
+    except Exception as exc:
+        return jsonify({"success": False, "error": f"Calculation failed: {exc}"}), 500
+
+    saved_rec = None
+    if getattr(g, "user", None) and data.get("save"):
+        try:
+            saved_rec = create_dosage_record(
+                g.user["id"],
+                crop=data.get("crop") or (calc_res.get("product") or {}).get("registered_crop") or "",
+                disease=data.get("disease") or (calc_res.get("product") or {}).get("registered_disease") or "",
+                calc_result=calc_res,
+            )
+        except Exception:
+            saved_rec = None
+
+    return jsonify({"success": True, "calculation": calc_res, "saved": saved_rec})
+
+
+@app.route("/api/agriculture/dosage/history", methods=["GET"])
+@require_auth
+def api_agriculture_dosage_history():
+    """Returns persisted dosage calculations for the authenticated user."""
+    try:
+        items = get_dosage_history(g.user["id"])
+        return jsonify({"success": True, "history": items})
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 500
 
 
 if __name__ == "__main__":

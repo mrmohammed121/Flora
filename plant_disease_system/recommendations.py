@@ -115,11 +115,223 @@ def generate_clarification_prompt(top_hosts: list, top_predictions: list, morpho
     if not top_hosts or len(top_hosts) < 2:
         return {"needed": False}
 
+
+def _build_clinical_enrichment(predicted_class: str, info: dict, is_healthy: bool, disease_name: str, crop_name: str) -> dict:
+    """Derives structured pathology category, transmission, immediate actions, and follow-up guidance."""
+    key_l = (predicted_class or "").lower()
+    sci_l = str(info.get("scientific_name") or "").lower()
+    causes_txt = str(info.get("causes") or "")
+
+    if is_healthy:
+        category_type = "Healthy"
+    elif "bacterial" in key_l or "xanthomonas" in sci_l or "liberibacter" in sci_l or "greening" in key_l:
+        category_type = "Bacterial"
+    elif "late_blight" in key_l or "downy" in key_l or "phytophthora" in sci_l or "oomycete" in causes_txt.lower():
+        category_type = "Oomycete (Fungal-like)"
+    elif any(k in key_l or k in sci_l for k in ("blight", "scab", "rot", "spot", "mildew", "alternaria", "diplocarpon", "venturia", "botryosphaeria")):
+        category_type = "Fungal"
+    else:
+        category_type = "Unknown"
+
+    if is_healthy:
+        return {
+            "disease_category": "Healthy",
+            "environmental_conditions": "Balanced sunlight, soil drainage, and moderate humidity supporting normal chlorophyll activity.",
+            "transmission": "Not applicable — no infectious pathogen detected.",
+            "progression": "Stable vegetative growth expected under routine irrigation and nutrition.",
+            "crop_impact": "Zero pathogen-induced yield or foliage loss observed.",
+            "immediate_actions": [
+                f"Maintain routine watering at the root zone of {crop_name} and avoid late-evening overhead wetting.",
+                "Continue weekly scouting of upper and lower leaf surfaces for early spot or pest pressure.",
+            ],
+            "follow_up": {
+                "monitoring_schedule": "Inspect 10–15 representative plants weekly, especially after rain or sudden humidity shifts.",
+                "signs_of_improvement": "Sustained uniform green new shoot flush without chlorotic halos or speckling.",
+                "signs_of_worsening": "Appearance of water-soaked patches, yellow halos, powdery growth, or leaf curling.",
+                "when_to_recheck": "Re-scan after 7–14 days or immediately if new foliar discoloration appears.",
+                "expert_intervention": "Consult your local KVK or extension office only if new abiotic or pest symptoms emerge.",
+            },
+        }
+
+    # Pathogen-group specific transmission, progression, impact, and immediate steps
+    if "citrus_greening" in key_l or "liberibacter" in sci_l:
+        env = "Warm tropical/subtropical orchards favoring Asian citrus psyllid (Diaphorina citri) breeding flushes."
+        trans = "Transmitted persistently by the Asian citrus psyllid vector and by infected budwood/grafting."
+        prog = "Asymmetric blotchy mottling spreads systemically via phloem, causing twig dieback, root decline, and premature fruit drop."
+        imp = "Severe multi-season decline with small, lopsided, bitter fruit and irreversible tree stunting if unmanaged."
+        imm = [
+            "Inspect young flush shoots immediately with a hand lens for Asian citrus psyllid nymphs and adults.",
+            "Do not take cuttings or budwood from affected trees to propagate elsewhere.",
+            "Mark suspected trees and contact a state horticulture department or KVK lab for PCR confirmation before removal.",
+        ]
+    elif "late_blight" in key_l or "phytophthora" in sci_l:
+        env = "Cool temperatures (15–20°C), fog, drizzle, and relative humidity >90% allowing rapid sporangia germination."
+        trans = "Wind-blown sporangia from neighboring fields, volunteer tubers/vines, and splashing rain or overhead sprinklers."
+        prog = "Can destroy entire foliage and stems within 3–7 days under wet conditions if left unchecked."
+        imp = "Rapid canopy collapse, stem blackening, and severe fruit/tuber rot leading to high crop loss."
+        imm = [
+            "Inspect neighboring plants immediately for greasy dark lesions and white sporulation on leaf undersides.",
+            "Halt overhead irrigation immediately and harvest mature healthy fruit before blight reaches stems.",
+            "Bag and remove severely blighted plants from the field instead of composting them.",
+        ]
+    elif "bacterial" in key_l or "xanthomonas" in sci_l:
+        env = "Warm (24–30°C), rainy weather with wind-driven rain splash and high leaf wetness."
+        trans = "Contaminated seed/transplants, rain splash, insect wounds, and working in wet fields."
+        prog = "Water-soaked lesions coalesce into scorched necrotic foliage, causing flower abortion and fruit spotting."
+        imp = "Defoliation exposes fruit to sunscald and leaves raised scabby spots reducing marketable grade."
+        imm = [
+            "Stop field pruning, tying, or harvesting while foliage is wet to avoid mechanically spreading bacteria.",
+            "Isolate affected seedlings or severely infected boundary plants and sanitize tools with 70% alcohol.",
+            "Switch exclusively to drip/furrow watering so soil splash onto lower leaves ceases.",
+        ]
+    elif "black_spot" in key_l or "diplocarpon" in sci_l:
+        env = "Humid, mild weather (18–24°C) with 6–7+ hours of continuous leaf wetness."
+        trans = "Rain splash and overwintering spores from fallen infected leaf litter and green cane lesions."
+        prog = "Lower leaves turn yellow around dark fringed spots and drop early, progressively bare-caning the shrub."
+        imp = "Weakened vigor, reduced bloom flush, and heightened susceptibility to winter dieback."
+        imm = [
+            "Collect and dispose of all fallen black-spotted leaves under the shrub; do not place in home compost.",
+            "Prune congested interior shoots gently when dry and sanitize shears between bushes.",
+            "Water strictly at soil level in early morning so leaves stay dry overnight.",
+        ]
+    else:
+        env = causes_txt or "Warm humidity, prolonged leaf wetness, and poor canopy airflow."
+        trans = "Airborne spores, rain splash from infested soil debris, and contaminated garden tools."
+        prog = "Typically begins on older lower leaves and progresses upward through the canopy during wet spells."
+        imp = "Reduced photosynthetic leaf area lowers plant vigor, fruit size, and overall yield quality."
+        imm = [
+            f"Inspect surrounding {crop_name} plants to map whether lesions are isolated or spreading across the row.",
+            "Remove heavily spotted lower leaves safely into a sealed bag and clear ground debris.",
+            "Avoid overhead sprinkling and improve spacing/staking for faster morning leaf drying.",
+        ]
+
+    return {
+        "disease_category": category_type,
+        "environmental_conditions": env,
+        "transmission": trans,
+        "progression": prog,
+        "crop_impact": imp,
+        "immediate_actions": imm,
+        "follow_up": {
+            "monitoring_schedule": "Re-inspect tagged leaves every 3–5 days (daily in wet blight weather) for new lesion expansion.",
+            "signs_of_improvement": "New upper growth emerges clean without fresh halos or spreading lesion rings.",
+            "signs_of_worsening": "Rapid coalescing spots, stem darkening, wilting, or spread onto upper young shoots and fruit.",
+            "when_to_recheck": "Capture a follow-up scan in 5–7 days to compare symptom progression before re-spraying.",
+            "expert_intervention": "Seek KVK / plant pathology clinic verification if symptoms worsen after two management cycles or spread rapidly.",
+        },
+    }
+
     host1, conf1 = top_hosts[0]["host"], top_hosts[0]["confidence"]
     host2, conf2 = top_hosts[1]["host"], top_hosts[1]["confidence"]
 
     if conf1 >= 0.85 and (conf1 - conf2) > 0.30:
         return {"needed": False}
+
+
+def _build_clinical_enrichment(predicted_class: str, info: dict, is_healthy: bool, disease_name: str, crop_name: str) -> dict:
+    """Derives structured pathology category, transmission, immediate actions, and follow-up guidance."""
+    key_l = (predicted_class or "").lower()
+    sci_l = str(info.get("scientific_name") or "").lower()
+    causes_txt = str(info.get("causes") or "")
+
+    if is_healthy:
+        category_type = "Healthy"
+    elif "bacterial" in key_l or "xanthomonas" in sci_l or "liberibacter" in sci_l or "greening" in key_l:
+        category_type = "Bacterial"
+    elif "late_blight" in key_l or "downy" in key_l or "phytophthora" in sci_l or "oomycete" in causes_txt.lower():
+        category_type = "Oomycete (Fungal-like)"
+    elif any(k in key_l or k in sci_l for k in ("blight", "scab", "rot", "spot", "mildew", "alternaria", "diplocarpon", "venturia", "botryosphaeria")):
+        category_type = "Fungal"
+    else:
+        category_type = "Unknown"
+
+    if is_healthy:
+        return {
+            "disease_category": "Healthy",
+            "environmental_conditions": "Balanced sunlight, soil drainage, and moderate humidity supporting normal chlorophyll activity.",
+            "transmission": "Not applicable — no infectious pathogen detected.",
+            "progression": "Stable vegetative growth expected under routine irrigation and nutrition.",
+            "crop_impact": "Zero pathogen-induced yield or foliage loss observed.",
+            "immediate_actions": [
+                f"Maintain routine watering at the root zone of {crop_name} and avoid late-evening overhead wetting.",
+                "Continue weekly scouting of upper and lower leaf surfaces for early spot or pest pressure.",
+            ],
+            "follow_up": {
+                "monitoring_schedule": "Inspect 10–15 representative plants weekly, especially after rain or sudden humidity shifts.",
+                "signs_of_improvement": "Sustained uniform green new shoot flush without chlorotic halos or speckling.",
+                "signs_of_worsening": "Appearance of water-soaked patches, yellow halos, powdery growth, or leaf curling.",
+                "when_to_recheck": "Re-scan after 7–14 days or immediately if new foliar discoloration appears.",
+                "expert_intervention": "Consult your local KVK or extension office only if new abiotic or pest symptoms emerge.",
+            },
+        }
+
+    # Pathogen-group specific transmission, progression, impact, and immediate steps
+    if "citrus_greening" in key_l or "liberibacter" in sci_l:
+        env = "Warm tropical/subtropical orchards favoring Asian citrus psyllid (Diaphorina citri) breeding flushes."
+        trans = "Transmitted persistently by the Asian citrus psyllid vector and by infected budwood/grafting."
+        prog = "Asymmetric blotchy mottling spreads systemically via phloem, causing twig dieback, root decline, and premature fruit drop."
+        imp = "Severe multi-season decline with small, lopsided, bitter fruit and irreversible tree stunting if unmanaged."
+        imm = [
+            "Inspect young flush shoots immediately with a hand lens for Asian citrus psyllid nymphs and adults.",
+            "Do not take cuttings or budwood from affected trees to propagate elsewhere.",
+            "Mark suspected trees and contact a state horticulture department or KVK lab for PCR confirmation before removal.",
+        ]
+    elif "late_blight" in key_l or "phytophthora" in sci_l:
+        env = "Cool temperatures (15–20°C), fog, drizzle, and relative humidity >90% allowing rapid sporangia germination."
+        trans = "Wind-blown sporangia from neighboring fields, volunteer tubers/vines, and splashing rain or overhead sprinklers."
+        prog = "Can destroy entire foliage and stems within 3–7 days under wet conditions if left unchecked."
+        imp = "Rapid canopy collapse, stem blackening, and severe fruit/tuber rot leading to high crop loss."
+        imm = [
+            "Inspect neighboring plants immediately for greasy dark lesions and white sporulation on leaf undersides.",
+            "Halt overhead irrigation immediately and harvest mature healthy fruit before blight reaches stems.",
+            "Bag and remove severely blighted plants from the field instead of composting them.",
+        ]
+    elif "bacterial" in key_l or "xanthomonas" in sci_l:
+        env = "Warm (24–30°C), rainy weather with wind-driven rain splash and high leaf wetness."
+        trans = "Contaminated seed/transplants, rain splash, insect wounds, and working in wet fields."
+        prog = "Water-soaked lesions coalesce into scorched necrotic foliage, causing flower abortion and fruit spotting."
+        imp = "Defoliation exposes fruit to sunscald and leaves raised scabby spots reducing marketable grade."
+        imm = [
+            "Stop field pruning, tying, or harvesting while foliage is wet to avoid mechanically spreading bacteria.",
+            "Isolate affected seedlings or severely infected boundary plants and sanitize tools with 70% alcohol.",
+            "Switch exclusively to drip/furrow watering so soil splash onto lower leaves ceases.",
+        ]
+    elif "black_spot" in key_l or "diplocarpon" in sci_l:
+        env = "Humid, mild weather (18–24°C) with 6–7+ hours of continuous leaf wetness."
+        trans = "Rain splash and overwintering spores from fallen infected leaf litter and green cane lesions."
+        prog = "Lower leaves turn yellow around dark fringed spots and drop early, progressively bare-caning the shrub."
+        imp = "Weakened vigor, reduced bloom flush, and heightened susceptibility to winter dieback."
+        imm = [
+            "Collect and dispose of all fallen black-spotted leaves under the shrub; do not place in home compost.",
+            "Prune congested interior shoots gently when dry and sanitize shears between bushes.",
+            "Water strictly at soil level in early morning so leaves stay dry overnight.",
+        ]
+    else:
+        env = causes_txt or "Warm humidity, prolonged leaf wetness, and poor canopy airflow."
+        trans = "Airborne spores, rain splash from infested soil debris, and contaminated garden tools."
+        prog = "Typically begins on older lower leaves and progresses upward through the canopy during wet spells."
+        imp = "Reduced photosynthetic leaf area lowers plant vigor, fruit size, and overall yield quality."
+        imm = [
+            f"Inspect surrounding {crop_name} plants to map whether lesions are isolated or spreading across the row.",
+            "Remove heavily spotted lower leaves safely into a sealed bag and clear ground debris.",
+            "Avoid overhead sprinkling and improve spacing/staking for faster morning leaf drying.",
+        ]
+
+    return {
+        "disease_category": category_type,
+        "environmental_conditions": env,
+        "transmission": trans,
+        "progression": prog,
+        "crop_impact": imp,
+        "immediate_actions": imm,
+        "follow_up": {
+            "monitoring_schedule": "Re-inspect tagged leaves every 3–5 days (daily in wet blight weather) for new lesion expansion.",
+            "signs_of_improvement": "New upper growth emerges clean without fresh halos or spreading lesion rings.",
+            "signs_of_worsening": "Rapid coalescing spots, stem darkening, wilting, or spread onto upper young shoots and fruit.",
+            "when_to_recheck": "Capture a follow-up scan in 5–7 days to compare symptom progression before re-spraying.",
+            "expert_intervention": "Seek KVK / plant pathology clinic verification if symptoms worsen after two management cycles or spread rapidly.",
+        },
+    }
 
     # Case A: Ornamental (Rose) vs Solanaceous Crop (Tomato/Potato)
     if (host1 == "Rose" and host2 in ["Tomato", "Potato"]) or (host2 == "Rose" and host1 in ["Tomato", "Potato"]):
@@ -163,6 +375,112 @@ def generate_clarification_prompt(top_hosts: list, top_predictions: list, morpho
         }
 
     return {"needed": False}
+
+
+def _build_clinical_enrichment(predicted_class: str, info: dict, is_healthy: bool, disease_name: str, crop_name: str) -> dict:
+    """Derives structured pathology category, transmission, immediate actions, and follow-up guidance."""
+    key_l = (predicted_class or "").lower()
+    sci_l = str(info.get("scientific_name") or "").lower()
+    causes_txt = str(info.get("causes") or "")
+
+    if is_healthy:
+        category_type = "Healthy"
+    elif "bacterial" in key_l or "xanthomonas" in sci_l or "liberibacter" in sci_l or "greening" in key_l:
+        category_type = "Bacterial"
+    elif "late_blight" in key_l or "downy" in key_l or "phytophthora" in sci_l or "oomycete" in causes_txt.lower():
+        category_type = "Oomycete (Fungal-like)"
+    elif any(k in key_l or k in sci_l for k in ("blight", "scab", "rot", "spot", "mildew", "alternaria", "diplocarpon", "venturia", "botryosphaeria")):
+        category_type = "Fungal"
+    else:
+        category_type = "Unknown"
+
+    if is_healthy:
+        return {
+            "disease_category": "Healthy",
+            "environmental_conditions": "Balanced sunlight, soil drainage, and moderate humidity supporting normal chlorophyll activity.",
+            "transmission": "Not applicable — no infectious pathogen detected.",
+            "progression": "Stable vegetative growth expected under routine irrigation and nutrition.",
+            "crop_impact": "Zero pathogen-induced yield or foliage loss observed.",
+            "immediate_actions": [
+                f"Maintain routine watering at the root zone of {crop_name} and avoid late-evening overhead wetting.",
+                "Continue weekly scouting of upper and lower leaf surfaces for early spot or pest pressure.",
+            ],
+            "follow_up": {
+                "monitoring_schedule": "Inspect 10–15 representative plants weekly, especially after rain or sudden humidity shifts.",
+                "signs_of_improvement": "Sustained uniform green new shoot flush without chlorotic halos or speckling.",
+                "signs_of_worsening": "Appearance of water-soaked patches, yellow halos, powdery growth, or leaf curling.",
+                "when_to_recheck": "Re-scan after 7–14 days or immediately if new foliar discoloration appears.",
+                "expert_intervention": "Consult your local KVK or extension office only if new abiotic or pest symptoms emerge.",
+            },
+        }
+
+    # Pathogen-group specific transmission, progression, impact, and immediate steps
+    if "citrus_greening" in key_l or "liberibacter" in sci_l:
+        env = "Warm tropical/subtropical orchards favoring Asian citrus psyllid (Diaphorina citri) breeding flushes."
+        trans = "Transmitted persistently by the Asian citrus psyllid vector and by infected budwood/grafting."
+        prog = "Asymmetric blotchy mottling spreads systemically via phloem, causing twig dieback, root decline, and premature fruit drop."
+        imp = "Severe multi-season decline with small, lopsided, bitter fruit and irreversible tree stunting if unmanaged."
+        imm = [
+            "Inspect young flush shoots immediately with a hand lens for Asian citrus psyllid nymphs and adults.",
+            "Do not take cuttings or budwood from affected trees to propagate elsewhere.",
+            "Mark suspected trees and contact a state horticulture department or KVK lab for PCR confirmation before removal.",
+        ]
+    elif "late_blight" in key_l or "phytophthora" in sci_l:
+        env = "Cool temperatures (15–20°C), fog, drizzle, and relative humidity >90% allowing rapid sporangia germination."
+        trans = "Wind-blown sporangia from neighboring fields, volunteer tubers/vines, and splashing rain or overhead sprinklers."
+        prog = "Can destroy entire foliage and stems within 3–7 days under wet conditions if left unchecked."
+        imp = "Rapid canopy collapse, stem blackening, and severe fruit/tuber rot leading to high crop loss."
+        imm = [
+            "Inspect neighboring plants immediately for greasy dark lesions and white sporulation on leaf undersides.",
+            "Halt overhead irrigation immediately and harvest mature healthy fruit before blight reaches stems.",
+            "Bag and remove severely blighted plants from the field instead of composting them.",
+        ]
+    elif "bacterial" in key_l or "xanthomonas" in sci_l:
+        env = "Warm (24–30°C), rainy weather with wind-driven rain splash and high leaf wetness."
+        trans = "Contaminated seed/transplants, rain splash, insect wounds, and working in wet fields."
+        prog = "Water-soaked lesions coalesce into scorched necrotic foliage, causing flower abortion and fruit spotting."
+        imp = "Defoliation exposes fruit to sunscald and leaves raised scabby spots reducing marketable grade."
+        imm = [
+            "Stop field pruning, tying, or harvesting while foliage is wet to avoid mechanically spreading bacteria.",
+            "Isolate affected seedlings or severely infected boundary plants and sanitize tools with 70% alcohol.",
+            "Switch exclusively to drip/furrow watering so soil splash onto lower leaves ceases.",
+        ]
+    elif "black_spot" in key_l or "diplocarpon" in sci_l:
+        env = "Humid, mild weather (18–24°C) with 6–7+ hours of continuous leaf wetness."
+        trans = "Rain splash and overwintering spores from fallen infected leaf litter and green cane lesions."
+        prog = "Lower leaves turn yellow around dark fringed spots and drop early, progressively bare-caning the shrub."
+        imp = "Weakened vigor, reduced bloom flush, and heightened susceptibility to winter dieback."
+        imm = [
+            "Collect and dispose of all fallen black-spotted leaves under the shrub; do not place in home compost.",
+            "Prune congested interior shoots gently when dry and sanitize shears between bushes.",
+            "Water strictly at soil level in early morning so leaves stay dry overnight.",
+        ]
+    else:
+        env = causes_txt or "Warm humidity, prolonged leaf wetness, and poor canopy airflow."
+        trans = "Airborne spores, rain splash from infested soil debris, and contaminated garden tools."
+        prog = "Typically begins on older lower leaves and progresses upward through the canopy during wet spells."
+        imp = "Reduced photosynthetic leaf area lowers plant vigor, fruit size, and overall yield quality."
+        imm = [
+            f"Inspect surrounding {crop_name} plants to map whether lesions are isolated or spreading across the row.",
+            "Remove heavily spotted lower leaves safely into a sealed bag and clear ground debris.",
+            "Avoid overhead sprinkling and improve spacing/staking for faster morning leaf drying.",
+        ]
+
+    return {
+        "disease_category": category_type,
+        "environmental_conditions": env,
+        "transmission": trans,
+        "progression": prog,
+        "crop_impact": imp,
+        "immediate_actions": imm,
+        "follow_up": {
+            "monitoring_schedule": "Re-inspect tagged leaves every 3–5 days (daily in wet blight weather) for new lesion expansion.",
+            "signs_of_improvement": "New upper growth emerges clean without fresh halos or spreading lesion rings.",
+            "signs_of_worsening": "Rapid coalescing spots, stem darkening, wilting, or spread onto upper young shoots and fruit.",
+            "when_to_recheck": "Capture a follow-up scan in 5–7 days to compare symptom progression before re-spraying.",
+            "expert_intervention": "Seek KVK / plant pathology clinic verification if symptoms worsen after two management cycles or spread rapidly.",
+        },
+    }
 
 
 def get_recommendations(
@@ -310,6 +628,7 @@ def get_recommendations(
 
     # Clarification prompt evaluation
     clarification = generate_clarification_prompt(top_hosts, top_predictions, morphology)
+    clinical = _build_clinical_enrichment(predicted_class, info, is_healthy, disease_name, crop_name)
 
     # Structured response dictionary
     return {
@@ -320,8 +639,10 @@ def get_recommendations(
         "crop": crop_name,
         "host_species": host_species,
         "botanical_name": botanical_name,
+        "plant_family": info.get("plant_family", "Not available"),
         "category": category,
         "disease": disease_name,
+        "disease_category": clinical["disease_category"],
         "scientific_name": info.get("scientific_name", "N/A"),
         "severity": info.get("severity", "None" if is_healthy else "Moderate"),
         "confidence": round(confidence * 100, 2),
@@ -329,6 +650,11 @@ def get_recommendations(
         "description": description,
         "symptoms": info.get("symptoms", []),
         "causes": info.get("causes", "N/A"),
+        "environmental_conditions": clinical["environmental_conditions"],
+        "transmission": clinical["transmission"],
+        "progression": clinical["progression"],
+        "crop_impact": clinical["crop_impact"],
+        "immediate_actions": clinical["immediate_actions"],
         "cultural_management": info.get("cultural_management", []),
         "prevention": info.get("cultural_management", []),
         "organic_remedies": info.get("organic_remedies", []),
@@ -337,6 +663,7 @@ def get_recommendations(
         "chemical_notice": chemical_notice,
         "chemical_overview": chemical_overview,
         "tank_mix": info.get("tank_mix", "N/A"),
+        "follow_up": clinical["follow_up"],
         "ornamental_care": info.get("ornamental_care", {}),
         "orchard_care": info.get("orchard_care", {}),
         "safety_message": safety_message,

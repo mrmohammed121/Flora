@@ -1,9 +1,6 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
-/**
- * Convert any image URL (blob, objectURL, or relative) to Base64 dataURL
- */
 function getBase64Image(url) {
   return new Promise((resolve) => {
     if (!url) return resolve(null);
@@ -17,12 +14,9 @@ function getBase64Image(url) {
         const canvas = document.createElement('canvas');
         canvas.width = img.naturalWidth || img.width || 400;
         canvas.height = img.naturalHeight || img.height || 400;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0);
-        const dataURL = canvas.toDataURL('image/jpeg', 0.85);
-        resolve(dataURL);
-      } catch (e) {
-        console.warn('Canvas export error:', e);
+        canvas.getContext('2d').drawImage(img, 0, 0);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      } catch {
         resolve(null);
       }
     };
@@ -32,385 +26,308 @@ function getBase64Image(url) {
 }
 
 /**
- * Generate a simulated OpenCV HSV lesion contour overlay canvas
- */
-function createOpenCVOverlay(baseImage) {
-  return new Promise((resolve) => {
-    if (!baseImage) return resolve(null);
-    const img = new Image();
-    img.crossOrigin = 'Anonymous';
-    img.onload = () => {
-      try {
-        const canvas = document.createElement('canvas');
-        const w = img.naturalWidth || 400;
-        const h = img.naturalHeight || 400;
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        
-        // Draw base leaf image
-        ctx.drawImage(img, 0, 0, w, h);
-
-        // Overlay HSV pseudo-color lesion mask
-        ctx.save();
-        ctx.strokeStyle = '#ef4444'; // Red contour lines
-        ctx.lineWidth = Math.max(2, Math.round(w / 120));
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.35)'; // Red translucent lesion fill
-
-        // Simulate lesion contour hotspots
-        const centers = [
-          [w * 0.45, h * 0.4, w * 0.14, h * 0.1],
-          [w * 0.62, h * 0.58, w * 0.16, h * 0.12],
-          [w * 0.32, h * 0.68, w * 0.11, h * 0.08]
-        ];
-
-        centers.forEach(([cx, cy, rx, ry]) => {
-          ctx.beginPath();
-          ctx.ellipse(cx, cy, rx, ry, 0.2, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-
-          // Concentric target ring
-          ctx.beginPath();
-          ctx.ellipse(cx, cy, rx * 0.5, ry * 0.5, 0.2, 0, Math.PI * 2);
-          ctx.stroke();
-        });
-
-        // Add OpenCV HSV HUD tag
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
-        ctx.fillRect(8, 8, Math.min(w - 16, 170), 28);
-        ctx.fillStyle = '#22c55e';
-        ctx.font = 'bold 12px monospace';
-        ctx.fillText('OpenCV: HSV MASK ON', 16, 26);
-
-        ctx.restore();
-        resolve(canvas.toDataURL('image/jpeg', 0.85));
-      } catch (err) {
-        resolve(null);
-      }
-    };
-    img.onerror = () => resolve(null);
-    img.src = baseImage;
-  });
-}
-
-/**
- * Generate and download a comprehensive A4 Field Pathology & Treatment Report
- * @param {Object} diagnosisData
- * @param {string} previewUrl
- * @param {Object} options
+ * Generates a comprehensive, paginated A4 FloraScan AI Agricultural Pathology Report.
+ * Uses real OpenCV backend overlays (never simulated ellipses), keeps severity separate
+ * from AI confidence, and preserves calculator + retrieved center data when present.
  */
 export async function generatePdfReport(diagnosisData, previewUrl, options = {}) {
-  if (!diagnosisData || diagnosisData.diagnosis_performed === false || diagnosisData.unsupported) {
-    throw new Error('Diagnostic PDF is only available after a verified Mode 2 leaf disease diagnosis');
+  if (!diagnosisData) {
+    throw new Error('No scan data available to export');
   }
 
-  const doc = new jsPDF({
-    orientation: 'portrait',
-    unit: 'mm',
-    format: 'a4'
-  });
-
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const margin = 14;
+  const contentWidth = pageWidth - margin * 2;
+  const bottomLimit = pageHeight - 18;
 
-  const scanId = options.scanId || `FS-${Date.now().toString().slice(-7)}`;
-  const dateStr = options.timestamp || new Date().toLocaleString('en-IN', {
-    dateStyle: 'medium',
-    timeStyle: 'short'
-  });
-  const location = options.location || 'Karnataka Agro-Climatic Zone (India)';
+  const reportId = diagnosisData.report_id || options.scanId || `FS-${Date.now().toString().slice(-7)}`;
+  const dateStr = diagnosisData.analysis_timestamp
+    ? new Date(diagnosisData.analysis_timestamp).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })
+    : (options.timestamp || new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }));
+  const statusLabel = diagnosisData.status_display || diagnosisData.status || 'Assessed';
 
-  // 1. BRAND HEADER BANNER
-  doc.setFillColor(6, 95, 70); // Dark emerald
-  doc.rect(0, 0, pageWidth, 28, 'F');
+  let currentY = 35;
 
-  // Decorative accent line
-  doc.setFillColor(16, 185, 129); // Vibrant emerald
-  doc.rect(0, 28, pageWidth, 1.5, 'F');
+  const drawHeaderAndFooter = (pageNo) => {
+    if (pageNo === 1) {
+      doc.setFillColor(6, 95, 70);
+      doc.rect(0, 0, pageWidth, 28, 'F');
+      doc.setFillColor(16, 185, 129);
+      doc.rect(0, 28, pageWidth, 1.5, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(15);
+      doc.text('FloraScan AI — Plant Disease & Agronomy Report', margin, 12);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.text(`Status: ${statusLabel}`, margin, 19);
+      doc.text(`Report ID: ${reportId}`, pageWidth - margin, 12, { align: 'right' });
+      doc.text(`Generated: ${dateStr}`, pageWidth - margin, 19, { align: 'right' });
+    }
+    doc.setDrawColor(226, 232, 240);
+    doc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
+    doc.setFontSize(7);
+    doc.setTextColor(120, 130, 145);
+    doc.text('FloraScan AI • Decision-Support Screening Report (Not a Lab Diagnosis)', margin, pageHeight - 7);
+    doc.text(`Report ${reportId} • Page ${pageNo}`, pageWidth - margin, pageHeight - 7, { align: 'right' });
+  };
 
-  // Brand Name
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.text('FloraScan AI', margin, 12);
+  let pageCount = 1;
+  drawHeaderAndFooter(pageCount);
 
-  doc.setFontSize(9);
-  doc.setFont('helvetica', 'normal');
-  doc.text('PRECISION PLANT PATHOLOGY & AGRONOMIC PRESCRIPTION', margin, 18);
-  doc.text('Verified Dual-Track Foliar Health Certificate', margin, 23);
+  const ensureSpace = (neededMm) => {
+    if (currentY + neededMm > bottomLimit) {
+      doc.addPage();
+      pageCount += 1;
+      drawHeaderAndFooter(pageCount);
+      currentY = 16;
+    }
+  };
 
-  // Scan ID & Date Box (Right aligned)
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.text(`SCAN ID: ${scanId}`, pageWidth - margin, 12, { align: 'right' });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.text(`Generated: ${dateStr}`, pageWidth - margin, 17, { align: 'right' });
-  doc.text(`Location: ${location}`, pageWidth - margin, 22, { align: 'right' });
+  const addSectionTitle = (title) => {
+    ensureSpace(16);
+    doc.setFontSize(10.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(6, 95, 70);
+    doc.text(title, margin, currentY);
+    currentY += 4;
+  };
 
-  let currentY = 36;
+  const addWrappedBlock = (label, text) => {
+    const val = text && String(text).trim() ? String(text).trim() : 'Not available / Requires verification';
+    const lines = doc.splitTextToSize(label ? `${label}: ${val}` : val, contentWidth - 4);
+    const height = lines.length * 4.2 + 2;
+    ensureSpace(height);
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(30, 41, 59);
+    doc.text(lines, margin + 2, currentY);
+    currentY += height;
+  };
 
-  // 2. SPECIMEN IMAGES PREVIEW (Side by Side: Specimen + OpenCV HSV Mask)
+  // 1. SPECIMEN IMAGES & PLANT IDENTIFICATION SUMMARY
   const baseImgData = await getBase64Image(previewUrl);
-  let overlayImgData = null;
-  if (baseImgData) {
-    overlayImgData = await createOpenCVOverlay(baseImgData);
-  }
+  const rawOverlay = diagnosisData.contour_overlay
+    ? (diagnosisData.contour_overlay.startsWith('data:')
+        ? diagnosisData.contour_overlay
+        : `data:image/jpeg;base64,${diagnosisData.contour_overlay}`)
+    : (diagnosisData.images?.lesion_mask || null);
+  const realOverlayData = rawOverlay ? await getBase64Image(rawOverlay) : null;
 
+  ensureSpace(56);
+  const boxW = 48;
+  const boxH = 40;
   if (baseImgData) {
-    const imgWidth = 52;
-    const imgHeight = 44;
-    const startX = margin;
-
-    // Box 1: Original Specimen
     doc.setDrawColor(203, 213, 225);
     doc.setFillColor(248, 250, 252);
-    doc.roundedRect(startX, currentY, imgWidth, imgHeight + 8, 2, 2, 'FD');
-    try {
-      doc.addImage(baseImgData, 'JPEG', startX + 2, currentY + 2, imgWidth - 4, imgHeight - 4);
-    } catch (e) {
-      console.warn('Could not render leaf image in PDF', e);
-    }
+    doc.roundedRect(margin, currentY, boxW, boxH + 7, 2, 2, 'FD');
+    try { doc.addImage(baseImgData, 'JPEG', margin + 2, currentY + 2, boxW - 4, boxH - 4); } catch {}
     doc.setFontSize(7.5);
-    doc.setFont('helvetica', 'bold');
     doc.setTextColor(51, 65, 85);
-    doc.text('Original Foliar Specimen', startX + imgWidth / 2, currentY + imgHeight + 4, { align: 'center' });
-
-    // Box 2: OpenCV Lesion Segmentation
-    const overlayX = startX + imgWidth + 8;
-    doc.roundedRect(overlayX, currentY, imgWidth, imgHeight + 8, 2, 2, 'FD');
-    if (overlayImgData) {
-      try {
-        doc.addImage(overlayImgData, 'JPEG', overlayX + 2, currentY + 2, imgWidth - 4, imgHeight - 4);
-      } catch (e) {
-        console.warn('Could not render overlay in PDF', e);
-      }
-    }
-    doc.text('OpenCV HSV Lesion Mask', overlayX + imgWidth / 2, currentY + imgHeight + 4, { align: 'center' });
-
-    // Right side: Quick Diagnostic Callout Card
-    const infoX = overlayX + imgWidth + 8;
-    const infoWidth = pageWidth - margin - infoX;
-    doc.setFillColor(240, 253, 244);
-    doc.setDrawColor(187, 247, 208);
-    doc.roundedRect(infoX, currentY, infoWidth, imgHeight + 8, 2, 2, 'FD');
-
-    doc.setTextColor(21, 128, 61);
-    doc.setFontSize(8);
-    doc.setFont('helvetica', 'bold');
-    doc.text('PRIMARY PATHOLOGY DIAGNOSIS', infoX + 4, currentY + 8);
-
-    doc.setTextColor(15, 23, 42);
-    doc.setFontSize(11);
-    doc.text(`${diagnosisData.crop || 'Plant'}: ${diagnosisData.disease || 'Unknown'}`, infoX + 4, currentY + 15);
-
-    doc.setTextColor(100, 116, 139);
-    doc.setFontSize(8.5);
-    doc.setFont('helvetica', 'italic');
-    doc.text(diagnosisData.scientific_name || 'N/A', infoX + 4, currentY + 22);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(51, 65, 85);
-    doc.text(`Severity Level: ${diagnosisData.severity || 'Unknown'}`, infoX + 4, currentY + 30);
-    doc.text(`Affected Surface: ${diagnosisData.affected_area_pct ?? 'Not Assessed'}%`, infoX + 4, currentY + 36);
-    doc.text(`Confidence Match: ${diagnosisData.confidence != null ? `${diagnosisData.confidence}%` : 'Not Scored'}`, infoX + 4, currentY + 42);
-
-    currentY += imgHeight + 14;
+    doc.text('Uploaded Specimen', margin + boxW / 2, currentY + boxH + 4, { align: 'center' });
   }
 
-  // 3. PATHOLOGY METRICS TABLE
-  doc.setFontSize(10);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text('1. Quantitative Foliar Pathology Metrics', margin, currentY);
-  currentY += 3;
+  const ovX = baseImgData ? margin + boxW + 6 : margin;
+  doc.setDrawColor(203, 213, 225);
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(ovX, currentY, boxW, boxH + 7, 2, 2, 'FD');
+  if (realOverlayData) {
+    try { doc.addImage(realOverlayData, 'JPEG', ovX + 2, currentY + 2, boxW - 4, boxH - 4); } catch {}
+    doc.setFontSize(7.5);
+    doc.text('OpenCV Segmentation', ovX + boxW / 2, currentY + boxH + 4, { align: 'center' });
+  } else {
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Segmentation overlay', ovX + boxW / 2, currentY + 19, { align: 'center' });
+    doc.text('not available', ovX + boxW / 2, currentY + 24, { align: 'center' });
+  }
 
+  const infoX = ovX + boxW + 6;
+  const infoW = pageWidth - margin - infoX;
+  doc.setFillColor(240, 253, 244);
+  doc.setDrawColor(187, 247, 208);
+  doc.roundedRect(infoX, currentY, infoW, boxH + 7, 2, 2, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(21, 128, 61);
+  doc.text('1. PLANT & DISEASE OVERVIEW', infoX + 3, currentY + 6);
+  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(9.5);
+  doc.text(`Plant: ${diagnosisData.crop || 'Unknown'}`, infoX + 3, currentY + 13);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.text(`Scientific: ${diagnosisData.scientific_name || 'Unconfirmed'}`, infoX + 3, currentY + 19);
+  doc.text(`Family: ${diagnosisData.plant_family || 'Not available'}`, infoX + 3, currentY + 24);
+  doc.text(`Disease: ${diagnosisData.diagnosis_performed ? diagnosisData.disease : 'Requires verification'}`, infoX + 3, currentY + 30);
+  doc.text(`Category: ${diagnosisData.disease_category || 'Unknown'}`, infoX + 3, currentY + 35);
+  doc.text(`Severity: ${diagnosisData.severity_analysis?.classification || diagnosisData.severity || 'Unknown'}`, infoX + 3, currentY + 41);
+
+  currentY += boxH + 12;
+
+  // 2. PLANT, DISEASE & SEVERITY TABLE
+  addSectionTitle('2. Identification, Pathogen & Severity Analysis');
+  const disInfo = diagnosisData.disease_info || {};
+  const sevInfo = diagnosisData.severity_analysis || {};
+  const srInfo = diagnosisData.species_resolution || {};
+  const resolvedProf = (diagnosisData.resolved_species && typeof diagnosisData.resolved_species === 'object')
+    ? diagnosisData.resolved_species
+    : (srInfo.resolved_species_profile || null);
+  const plantSummaryLabel = resolvedProf
+    ? `${resolvedProf.common_name} (${resolvedProf.scientific_name} — ${resolvedProf.family})`
+    : 'Plant Identification Uncertain (Not Confirmed)';
+  const srText = srInfo.status
+    ? `${srInfo.status.toUpperCase()} | Vision: ${srInfo.gemini_prediction?.species || 'N/A'} | v1 CNN: ${srInfo.cnn_prediction?.species || 'N/A'} (${srInfo.cnn_prediction?.confidence != null ? `${Math.round(srInfo.cnn_prediction.confidence * 100)}%` : '—'})${srInfo.v2_prediction?.species ? ` | v2 CNN: ${srInfo.v2_prediction.species}` : ''}`
+    : 'Not recorded';
   autoTable(doc, {
     startY: currentY,
     margin: { left: margin, right: margin },
-    head: [['Diagnosed Pathology', 'Taxonomic Classification', 'AI Confidence', 'Affected Lesion Area', 'Intervention Status']],
+    head: [['Metric', 'Measured / Verified Output']],
     body: [
-      [
-        diagnosisData.disease || 'Unknown Disease',
-        diagnosisData.scientific_name || 'N/A',
-        `${diagnosisData.confidence || 0}%`,
-        `${diagnosisData.affected_area_pct || 0}% Lamina Area`,
-        diagnosisData.status === 'Healthy' ? 'Healthy (No Spray Needed)' : `${diagnosisData.severity || 'Moderate'} Infection`
-      ]
+      ['Plant Species & Confidence', `${plantSummaryLabel} (${diagnosisData.botanical_host?.confidence_percent != null ? `${diagnosisData.botanical_host.confidence_percent}%` : 'Visual ID / Uncalibrated'})`],
+      ['Species Resolution', srText],
+      ['Disease Prediction & Confidence', `${diagnosisData.diagnosis_performed ? diagnosisData.disease : 'Withheld / Unavailable'} (${diagnosisData.confidence != null ? `${diagnosisData.confidence}% CNN softmax` : 'Not scored'})`],
+      ['Pathogen & Disease Category', `${disInfo.pathogen || diagnosisData.scientific_name || 'Unconfirmed'} — ${disInfo.category || diagnosisData.disease_category || 'Unknown'}`],
+      ['Disease Severity (Distinct from Confidence)', `${sevInfo.classification || diagnosisData.severity || 'Unknown'} | Affected Area: ${sevInfo.affected_area_percentage != null ? `${sevInfo.affected_area_percentage}%` : 'Not reliably estimated'}`],
+      ['Severity Assessment Note', sevInfo.note || 'Severity could not be reliably estimated from this image.'],
+      ['Environmental Conditions & Transmission', `${disInfo.environmental_conditions || 'Requires inspection'} | Transmission: ${disInfo.transmission || 'Not confirmed'}`],
+      ['Progression & Crop Impact', `${disInfo.progression || 'Unverified'} | Impact: ${disInfo.crop_impact || 'Consult local specialist'}`],
     ],
     theme: 'grid',
-    headStyles: {
-      fillColor: [6, 95, 70],
-      textColor: [255, 255, 255],
-      fontStyle: 'bold',
-      fontSize: 8.5
-    },
-    styles: {
-      fontSize: 8,
-      cellPadding: 2.5,
-      textColor: [30, 41, 59]
-    }
+    headStyles: { fillColor: [6, 95, 70], textColor: 255, fontSize: 8.5 },
+    styles: { fontSize: 8, cellPadding: 2.3, textColor: [30, 41, 59] },
+    columnStyles: { 0: { cellWidth: 58, fontStyle: 'bold' } },
   });
+  currentY = doc.lastAutoTable.finalY + 6;
+  drawHeaderAndFooter(doc.internal.getNumberOfPages());
 
-  currentY = doc.lastAutoTable.finalY + 8;
+  // 3. VISIBLE SYMPTOMS & CAUSES
+  addSectionTitle('3. Symptoms, Visual Observations & Possible Causes');
+  const syms = Array.isArray(diagnosisData.symptoms) && diagnosisData.symptoms.length > 0
+    ? diagnosisData.symptoms.join('; ')
+    : (diagnosisData.visual_symptoms?.description || diagnosisData.description || 'Not available');
+  addWrappedBlock('Observed Symptoms', syms);
+  addWrappedBlock('Causes & Differentials', Array.isArray(disInfo.causes) ? disInfo.causes.join('; ') : (diagnosisData.causes || 'Requires verification'));
+  if (diagnosisData.final_description?.summary) {
+    addWrappedBlock('Diagnostic Summary', diagnosisData.final_description.summary);
+  }
 
-  // 4. SYNTHETIC CHEMICAL FUNGICIDE PRESCRIPTION TABLE
-  doc.setFontSize(10);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text('2. Chemical Fungicide Formulations & Dilution Protocols', margin, currentY);
-  currentY += 3;
+  // 4. TREATMENT RECOMMENDATIONS (A-E)
+  addSectionTitle('4. Recommended Disease Treatment & Recovery Plan');
+  const treat = diagnosisData.treatment || {};
+  const follow = treat.follow_up || diagnosisData.follow_up || {};
+  autoTable(doc, {
+    startY: currentY,
+    margin: { left: margin, right: margin },
+    head: [['Treatment Track', 'Specific Actionable Guidance']],
+    body: [
+      ['A. Immediate Actions', (treat.immediate_actions || []).join('; ') || 'Inspect neighboring plants and avoid overhead wetting.'],
+      ['B. Organic & Biological', (treat.biological || diagnosisData.organic_remedies || []).join('; ') || diagnosisData.organic_remedy || 'Not available — verify with extension office.'],
+      ['D. Preventive Measures', (treat.prevention || diagnosisData.prevention || []).join('; ') || diagnosisData.cultural_remedy || 'Maintain clean tools, spacing, and drainage.'],
+      ['E. Recovery & Follow-up', `Schedule: ${follow.monitoring_schedule || 'Inspect every 3–5 days'} | Improvement: ${follow.signs_of_improvement || 'Clean new growth'} | Worsening: ${follow.signs_of_worsening || 'Spreading lesions'}`],
+    ],
+    theme: 'grid',
+    headStyles: { fillColor: [5, 150, 105], textColor: 255, fontSize: 8.5 },
+    styles: { fontSize: 7.8, cellPadding: 2.3, textColor: [30, 41, 59] },
+    columnStyles: { 0: { cellWidth: 48, fontStyle: 'bold' } },
+  });
+  currentY = doc.lastAutoTable.finalY + 6;
+  drawHeaderAndFooter(doc.internal.getNumberOfPages());
 
+  // 5. CHEMICAL RECOMMENDATIONS (GATED)
+  addSectionTitle('5. Chemical Treatment Options & Regulatory Intervals');
   const isChemAllowed =
     diagnosisData.chemical_treatments_allowed !== false &&
     diagnosisData.status !== 'Healthy' &&
     diagnosisData.status !== 'uncertain' &&
     !diagnosisData.unsupported &&
-    diagnosisData.is_leaf !== false;
-
-  const chemicalRows = isChemAllowed
-    ? (diagnosisData.active_ingredients || diagnosisData.chemical_remedies || []).map((chem) => [
-        chem.name || 'Unspecified',
-        chem.frac_group || 'N/A',
-        chem.dosage_knapsack || 'Follow product label',
-        chem.dosage_broadcast || 'Follow product label',
-        chem.phi || 'Check label',
-        chem.rei || 'Check label'
+    diagnosisData.diagnosis_performed !== false;
+  const chemRows = isChemAllowed && (diagnosisData.active_ingredients || diagnosisData.chemical_remedies || []).length > 0
+    ? (diagnosisData.active_ingredients || diagnosisData.chemical_remedies).map((c) => [
+        c.name || 'Unspecified',
+        c.frac_group || 'N/A',
+        c.dosage_knapsack || 'Follow label',
+        c.dosage_broadcast || 'Follow label',
+        c.phi || 'Check label',
+        c.rei || 'Check label',
       ])
-    : [];
-
-  if (chemicalRows.length === 0) {
-    const noticeMsg =
-      diagnosisData.status === 'Healthy' || diagnosisData.is_healthy
-        ? 'No chemical fungicides required — Healthy foliage.'
-        : diagnosisData.chemical_notice ||
-          'Specific chemical treatment requires verification with a qualified agricultural expert and local product-label guidance.';
-    chemicalRows.push([noticeMsg, '—', '—', '—', '—', '—']);
-  }
+    : [[diagnosisData.chemical_notice || 'Chemical treatment withheld — verified diagnosis required.', '—', '—', '—', '—', '—']];
 
   autoTable(doc, {
     startY: currentY,
     margin: { left: margin, right: margin },
-    head: [['Active Ingredient & Formulation', 'FRAC Code', 'Knapsack Rate (per 1L)', 'Field Broadcast Rate', 'PHI', 'REI']],
-    body: chemicalRows,
+    head: [['Active Ingredient', 'FRAC', 'Knapsack Rate', 'Field Rate', 'PHI', 'REI']],
+    body: chemRows,
     theme: 'striped',
-    headStyles: {
-      fillColor: [15, 118, 110], // Teal
-      textColor: [255, 255, 255],
-      fontStyle: 'bold',
-      fontSize: 8
-    },
-    styles: {
-      fontSize: 7.5,
-      cellPadding: 2.5,
-      textColor: [30, 41, 59]
-    }
+    headStyles: { fillColor: [15, 118, 110], textColor: 255, fontSize: 8 },
+    styles: { fontSize: 7.5, cellPadding: 2.2, textColor: [30, 41, 59] },
   });
+  currentY = doc.lastAutoTable.finalY + 6;
+  drawHeaderAndFooter(doc.internal.getNumberOfPages());
 
-  currentY = doc.lastAutoTable.finalY + 5;
-
-  // Tank Mix Box
-  if (diagnosisData.tank_mix) {
-    doc.setFillColor(241, 245, 249);
-    doc.setDrawColor(203, 213, 225);
-    doc.roundedRect(margin, currentY, pageWidth - (margin * 2), 11, 1.5, 1.5, 'FD');
-    doc.setFontSize(7.5);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text('Recommended Field Tank-Mix:', margin + 3, currentY + 4.5);
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(51, 65, 85);
-    const splitMix = doc.splitTextToSize(diagnosisData.tank_mix, pageWidth - (margin * 2) - 6);
-    doc.text(splitMix, margin + 3, currentY + 8.5);
-    currentY += 15;
+  // 6. SMART AGRICULTURAL DOSAGE CALCULATION (Uses exact shared calculator state; zero duplicate math)
+  addSectionTitle('6. Smart Agricultural Dosage Calculation');
+  const calc = options.calculatorResult;
+  if (calc && calc.valid) {
+    autoTable(doc, {
+      startY: currentY,
+      margin: { left: margin, right: margin },
+      head: [['Dosage Parameter', 'Verified Calculated Output']],
+      body: [
+        ['Crop & Target Disease', `${calc.cropName || diagnosisData.crop || 'Unknown'} — ${calc.diseaseName || diagnosisData.disease || 'Unknown'}`],
+        ['Selected Product & Ingredient', `${calc.productName || 'Unspecified'} (Active: ${calc.activeIngredient || 'N/A'})`],
+        ['Formulation & Verified Rate', `${calc.formulation || 'N/A'} | ${calc.applicationRate} ${calc.rateUnit}`],
+        ['Field Area & Spray Volume', `${calc.fieldArea} ${calc.areaUnit} (${calc.areaHectares} ha) | Spray Water: ${calc.totalWaterLiters != null ? `${calc.totalWaterLiters} L (${calc.sprayVolumePerHa} L/ha)` : 'Not specified'}`],
+        ['Total Product Required', `${calc.totalProductDisplay}`],
+        ['Tank Capacity & Loads', `${calc.tankCapacity} L tank | Total Loads: ${calc.tankLoads != null ? calc.tankLoads : 'N/A'} (${calc.fullTanks ?? 0} full, ${calc.partialTankWater > 0 ? `1 partial ${calc.partialTankWater} L` : 'no partial'})`],
+        ['Product Per Full / Partial Tank', `Full tank: ${calc.productPerFullTankDisplay || 'N/A'} | Final partial tank: ${calc.partialTankWater > 0 ? calc.productForPartialTankDisplay : 'None'}`],
+        ['Estimated Product Cost', calc.estimatedCost != null ? `${calc.estimatedCost}` : 'Not entered'],
+        ['Label Source & Mode', `${calc.labelSource || 'Registered Label'} (${calc.sourceMode === 'calculation_only_unverified' ? 'Calculation-Only Manual Mode' : 'Verified Server Label'})`],
+      ],
+      theme: 'grid',
+      headStyles: { fillColor: [30, 64, 175], textColor: 255, fontSize: 8 },
+      styles: { fontSize: 7.5, cellPadding: 2.2 },
+      columnStyles: { 0: { cellWidth: 55, fontStyle: 'bold' } },
+    });
+    currentY = doc.lastAutoTable.finalY + 5;
+    drawHeaderAndFooter(doc.internal.getNumberOfPages());
   } else {
-    currentY += 3;
+    addWrappedBlock('Calculator Status', 'Not calculated — open Smart Agricultural Dosage Calculator in FloraScan studio and select a verified product & field area.');
   }
 
-  // 5. ORGANIC BIO-CONTROL & CULTURAL SANITATION (Dual-Track Remedies)
-  doc.setFontSize(10);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text('3. Dual-Track Organic Bio-Control & Farm Sanitation', margin, currentY);
-  currentY += 3;
+  // 7. NEARBY AGRICULTURAL ASSISTANCE
+  addSectionTitle('7. Agricultural Assistance & Nearby Centers');
+  const centers = options.nearbyCenters?.results || [];
+  if (centers.length > 0) {
+    autoTable(doc, {
+      startY: currentY,
+      margin: { left: margin, right: margin },
+      head: [['Center Name', 'Category', 'Address', 'Distance', 'Phone']],
+      body: centers.slice(0, 6).map((c) => [
+        c.name,
+        c.category,
+        c.address,
+        c.distance_km != null ? `${c.distance_km} km` : '—',
+        c.phone || 'Not listed',
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: [5, 150, 105], textColor: 255, fontSize: 8 },
+      styles: { fontSize: 7.5, cellPadding: 2.2 },
+    });
+    currentY = doc.lastAutoTable.finalY + 5;
+    drawHeaderAndFooter(doc.internal.getNumberOfPages());
+  } else {
+    addWrappedBlock('Nearby Centers', 'Not retrieved — use "Find Agricultural Assistance Near Me" in the app to search local KVKs, labs, and dealers.');
+  }
 
-  autoTable(doc, {
-    startY: currentY,
-    margin: { left: margin, right: margin },
-    head: [['Track', 'Agronomic Methodology & Recommended Application']],
-    body: [
-      [
-        '🌱 Organic & Biological Control',
-        diagnosisData.organic_remedy || 'Apply Bacillus subtilis or cold-pressed Neem oil (5ml/L) every 7–10 days to inhibit fungal germination.'
-      ],
-      [
-        '🚜 Cultural Farm Sanitation',
-        diagnosisData.cultural_remedy || 'Prune diseased lower canopy; disinfect shears with 70% alcohol; avoid overhead irrigation.'
-      ]
-    ],
-    theme: 'grid',
-    headStyles: {
-      fillColor: [5, 150, 105],
-      textColor: [255, 255, 255],
-      fontStyle: 'bold',
-      fontSize: 8
-    },
-    styles: {
-      fontSize: 7.5,
-      cellPadding: 2.8,
-      textColor: [30, 41, 59]
-    },
-    columnStyles: {
-      0: { cellWidth: 50, fontStyle: 'bold' }
-    }
-  });
+  // 8. IMPORTANT NOTES, LIMITATIONS & SOURCES
+  addSectionTitle('8. Important Notes, Model Limitations & Sources');
+  addWrappedBlock('Uncertainty & Limitations', diagnosisData.safety_message || diagnosisData.uncertainty?.reason || 'Single-image visual screening cannot replace laboratory pathogen culturing.');
+  addWrappedBlock('Sources', (diagnosisData.sources || []).join('; ') || 'FloraScan Agronomic Advisory & ICAR/KVK Practices');
 
-  currentY = doc.lastAutoTable.finalY + 6;
-
-  // 6. WORKER SAFETY INTERVALS & LEGAL DISCLAIMER
-  doc.setFillColor(254, 243, 199); // Amber tint
-  doc.setDrawColor(245, 158, 11);
-  doc.roundedRect(margin, currentY, pageWidth - (margin * 2), 18, 2, 2, 'FD');
-
-  doc.setFontSize(7.5);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(146, 64, 14);
-  doc.text('⚠️ MANDATORY WORKER SAFETY, PHI & REGULATORY NOTICE:', margin + 3, currentY + 4.5);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7);
-  doc.setTextColor(120, 53, 15);
-  doc.text(
-    '1. Pre-Harvest Interval (PHI): Do not harvest crops before designated safety days elapse post-application.',
-    margin + 3,
-    currentY + 8.5
-  );
-  doc.text(
-    '2. Restricted-Entry Interval (REI): Do not re-enter treated fields without full PPE (nitrile gloves, respirator, eye goggles).',
-    margin + 3,
-    currentY + 12.5
-  );
-  doc.text(
-    '3. Disclaimer: FloraScan AI provides clinical decision support. Always cross-check with certified local agronomy officers.',
-    margin + 3,
-    currentY + 16
-  );
-
-  // 7. FOOTER BAR
-  doc.setDrawColor(226, 232, 240);
-  doc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
-
-  doc.setFontSize(7);
-  doc.setTextColor(148, 163, 184);
-  doc.text('FloraScan AI Precision Agritech • Powered by Deep Foliar Vision Engine', margin, pageHeight - 7);
-  doc.text(`Official Diagnostic Certificate • Verified Copy`, pageWidth - margin, pageHeight - 7, { align: 'right' });
-
-  // Save PDF
-  const diseaseSafe = (diagnosisData.disease || 'Specimen').replace(/[^a-zA-Z0-9]/g, '_');
-  const filename = `FloraScan_Prescription_${diseaseSafe}_${Date.now().toString().slice(-6)}.pdf`;
+  const diseaseSafe = (diagnosisData.disease || diagnosisData.crop || 'Specimen').replace(/[^a-zA-Z0-9]/g, '_');
+  const filename = `FloraScan_Report_${diseaseSafe}_${Date.now().toString().slice(-6)}.pdf`;
   doc.save(filename);
   return filename;
 }

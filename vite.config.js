@@ -12,6 +12,20 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    host: true
-  }
+    host: true,
+    watch: {
+      ignored: [
+        '**/plant_disease_system/**',
+        '**/plantdoc/**',
+        '**/plant-disease-detector/**',
+        '**/FloraScan_Mini_Project_Documentation/**',
+        '**/PROJECT_REPORT_TECHNICAL_DATA/**',
+        '**/docs/**',
+        '**/dist/**',
+      ],
+    },
+  },
+  optimizeDeps: {
+    entries: ['index.html'],
+  },
 });

@@ -26,8 +26,16 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 logger = logging.getLogger("krishi_sakha.auth")
 
-# Secret key for HS256 JWT signing - minimum 32 bytes for RFC 7518 security
-AUTH_SECRET_KEY = os.getenv("AUTH_SECRET_KEY", "krishi-sakha-production-auth-jwt-secret-key-32b-secure")
+def _get_auth_secret_key() -> str:
+    """Requires a cryptographically strong AUTH_SECRET_KEY (>=32 chars); never falls back to a hardcoded secret."""
+    secret = (os.getenv("AUTH_SECRET_KEY") or "").strip()
+    if len(secret) < 32:
+        raise RuntimeError(
+            "Server authentication configuration error: AUTH_SECRET_KEY environment variable is missing or shorter than 32 characters."
+        )
+    return secret
+
+
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRATION_SECONDS = 7 * 24 * 3600  # 7 days
 
@@ -71,54 +79,58 @@ def generate_jwt(user: dict) -> str:
         "exp": now + JWT_EXPIRATION_SECONDS,
         "iss": "krishi-sakha-api"
     }
-    return jwt.encode(payload, AUTH_SECRET_KEY, algorithm=JWT_ALGORITHM)
+    return jwt.encode(payload, _get_auth_secret_key(), algorithm=JWT_ALGORITHM)
 
 
 def validate_jwt(token: str) -> dict:
     """
     Validates a JWT token:
-    1. First tries local HS256 signature using AUTH_SECRET_KEY
+    1. First tries local HS256 signature using required AUTH_SECRET_KEY
     2. Falls back to JWKS if configured
     """
-    # 1. Try local HS256 decoding
+    secret = (os.getenv("AUTH_SECRET_KEY") or "").strip()
+    if len(secret) >= 32:
+        try:
+            payload = jwt.decode(
+                token,
+                secret,
+                algorithms=[JWT_ALGORITHM],
+                options={"verify_exp": True, "verify_nbf": True, "require": ["exp"]}
+            )
+            user_id = payload.get("sub") or payload.get("id") or payload.get("userId")
+            if not user_id:
+                raise InvalidTokenError("JWT missing user subject ('sub') claim.")
+            payload["derived_user_id"] = str(user_id)
+            return payload
+        except ExpiredSignatureError:
+            raise
+        except InvalidTokenError as local_err:
+            if not JWKS_URL:
+                raise local_err
+    elif not JWKS_URL:
+        raise RuntimeError(
+            "Server authentication configuration error: AUTH_SECRET_KEY environment variable is missing or shorter than 32 characters."
+        )
+
+    # 2. Try remote JWKS if configured
     try:
+        from jwt import PyJWKClient
+        global _jwks_client
+        if _jwks_client is None:
+            _jwks_client = PyJWKClient(JWKS_URL, cache_jwk_set=True, lifespan=3600)
+        signing_key = _jwks_client.get_signing_key_from_jwt(token)
         payload = jwt.decode(
             token,
-            AUTH_SECRET_KEY,
-            algorithms=[JWT_ALGORITHM],
-            options={"verify_exp": True, "verify_nbf": True, "require": ["exp"]}
+            signing_key.key,
+            algorithms=["EdDSA", "Ed25519", "RS256", "ES256"],
+            options={"verify_exp": True}
         )
-        user_id = payload.get("sub") or payload.get("id") or payload.get("userId")
-        if not user_id:
-            raise InvalidTokenError("JWT missing user subject ('sub') claim.")
+        user_id = payload.get("sub") or payload.get("id")
         payload["derived_user_id"] = str(user_id)
         return payload
-    except (InvalidTokenError, ExpiredSignatureError) as local_err:
-        # If expired signature, fail immediately without re-checking
-        if isinstance(local_err, ExpiredSignatureError):
-            raise local_err
-
-        # 2. Try remote JWKS if configured
-        if JWKS_URL:
-            try:
-                from jwt import PyJWKClient
-                global _jwks_client
-                if _jwks_client is None:
-                    _jwks_client = PyJWKClient(JWKS_URL, cache_jwk_set=True, lifespan=3600)
-                signing_key = _jwks_client.get_signing_key_from_jwt(token)
-                payload = jwt.decode(
-                    token,
-                    signing_key.key,
-                    algorithms=["EdDSA", "Ed25519", "RS256", "ES256"],
-                    options={"verify_exp": True}
-                )
-                user_id = payload.get("sub") or payload.get("id")
-                payload["derived_user_id"] = str(user_id)
-                return payload
-            except Exception as jwks_err:
-                logger.debug(f"JWKS fallback decode failed: {jwks_err}")
-
-        raise local_err
+    except Exception as jwks_err:
+        logger.debug(f"JWKS validation failed: {jwks_err}")
+        raise InvalidTokenError("Token signature validation failed.")
 
 
 def require_auth(f):
@@ -161,7 +173,12 @@ def require_auth(f):
                 "success": False,
                 "error": f"Invalid session token: {str(e)}"
             }), 401
-        except Exception as e:
+        except RuntimeError:
+            return jsonify({
+                "success": False,
+                "error": "Authentication service is unavailable (server secret not configured)."
+            }), 503
+        except Exception:
             return jsonify({
                 "success": False,
                 "error": "Authentication validation failed."

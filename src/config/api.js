@@ -19,8 +19,24 @@ const resolvedEnvUrl = rawEnvUrl.includes('-6j4p.onrender.com')
 export const API_BASE_URL = (resolvedEnvUrl || PRODUCTION_API_URL).replace(/\/+$/, '');
 export const LOCAL_DEV_API_URL = 'http://127.0.0.1:5000';
 
-// Render free tier cold starts take ~60-85s to boot PyTorch + OpenCV.
-export const PREDICTION_TIMEOUT_MS = 90000; // 90 seconds
+// Render free tier cold starts take ~60-90s to boot PyTorch + OpenCV.
+export const PREDICTION_TIMEOUT_MS = 120000; // 120 seconds
+
+let _lastWarmAt = 0;
+
+/**
+ * Fires a lightweight non-blocking /health ping (throttled once per 60s)
+ * so Render wakes up before the user clicks Analyze Disease.
+ */
+export function warmBackend() {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
+  const now = Date.now();
+  if (now - _lastWarmAt < 60000) return;
+  _lastWarmAt = now;
+  resolvePredictionBaseUrl()
+    .then((base) => fetch(`${base}/health`, { method: 'GET' }).catch(() => {}))
+    .catch(() => {});
+}
 
 /**
  * When running locally (localhost / 127.0.0.1), prefer the local Flask backend

@@ -23,7 +23,7 @@ import { addScanToHistory } from './utils/scanStorage';
 import { Camera, Upload, Layers, Play, CheckCircle2, AlertTriangle, ShieldCheck, Printer, Copy, RotateCcw, Sparkles, FileDown, Calculator, Clock, ThumbsUp, ThumbsDown, Eye, RefreshCw, ArrowLeft, BookOpen } from 'lucide-react';
 import { useLanguage } from './context/LanguageContext';
 import { verifyDiagnosisWithGemini, diagnoseWithGeminiVision } from './utils/geminiChat';
-import { API_BASE_URL, PREDICTION_TIMEOUT_MS, resolvePredictionBaseUrl } from './config/api';
+import { API_BASE_URL, PREDICTION_TIMEOUT_MS, resolvePredictionBaseUrl, warmBackend } from './config/api';
 import { 
   getLocalizedSample, 
   getLocalizedDiseaseName, 
@@ -291,6 +291,9 @@ export default function App() {
   const [isCameraActive, setIsCameraActive] = useState(false);
   const [cameraFacingMode, setCameraFacingMode] = useState('environment'); // 'environment' | 'user'
   const [cameraError, setCameraError] = useState('');
+  const [capturedShot, setCapturedShot] = useState(null); // { file, url, metrics }
+  const [cameraQuality, setCameraQuality] = useState({ ready: false, hint: 'Initializing camera...', brightness: 0, sharpness: 0 });
+  const [extraViews, setExtraViews] = useState([]); // optional additional specimen views [{ organ, file, url }]
   const [isLoading, setIsLoading] = useState(false);
   const [loadingElapsed, setLoadingElapsed] = useState(0);
   const [diagnosisData, setDiagnosisData] = useState(null);
@@ -315,12 +318,29 @@ export default function App() {
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isDashboardOpen, setIsDashboardOpen] = useState(false);
-  const { user, isAuthenticated } = useAuth();
+  const { user, token, isAuthenticated, getProfile, updateProfile } = useAuth();
+  const [userProfile, setUserProfile] = useState(null);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
   const [selectedDiseaseGuide, setSelectedDiseaseGuide] = useState(null);
+  const [calculatorResult, setCalculatorResult] = useState(null);
+  const [nearbyCenters, setNearbyCenters] = useState(null);
+
+  useEffect(() => {
+    if (isAuthenticated && getProfile) {
+      getProfile().then((res) => {
+        if (res?.profile) setUserProfile(res.profile);
+      }).catch(() => {});
+    }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    setCalculatorResult(null);
+    setNearbyCenters(null);
+  }, [diagnosisData?.report_id, diagnosisData?.scan_id]);
 
   // Navigation handlers
   const handleOpenStudio = () => {
+    warmBackend();
     setCurrentView('studio');
     if (window.history.pushState) {
       window.history.pushState(null, '', '#studio');
@@ -472,6 +492,10 @@ export default function App() {
     showToast(msgs[newLang] || 'Language updated');
   };
 
+  useEffect(() => {
+    warmBackend();
+  }, []);
+
   // Re-localize active diagnosis data whenever language is changed
   useEffect(() => {
     if (activePresetKey) {
@@ -558,9 +582,78 @@ export default function App() {
     });
   };
 
+  // Local browser-only frame quality heuristic (96x72 downsample; never uploads video frames)
+  const evaluateVideoFrameQuality = (video) => {
+    if (!video || !video.videoWidth || !video.videoHeight) return null;
+    try {
+      const w = 96;
+      const h = 72;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(video, 0, 0, w, h);
+      const data = ctx.getImageData(0, 0, w, h).data;
+      const gray = new Float32Array(w * h);
+      let lumSum = 0;
+      for (let i = 0, p = 0; i < data.length; i += 4, p += 1) {
+        const g = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        gray[p] = g;
+        lumSum += g;
+      }
+      const brightness = lumSum / (w * h);
+
+      // Center ROI sharpness & variance vs border to estimate focus + subject framing
+      let lapSum = 0;
+      let lapSq = 0;
+      let nCenter = 0;
+      for (let y = 16; y < h - 16; y++) {
+        for (let x = 20; x < w - 20; x++) {
+          const idx = y * w + x;
+          const lap = Math.abs(4 * gray[idx] - gray[idx - 1] - gray[idx + 1] - gray[idx - w] - gray[idx + w]);
+          lapSum += lap;
+          lapSq += lap * lap;
+          nCenter++;
+        }
+      }
+      const meanLap = lapSum / Math.max(1, nCenter);
+      const sharpness = lapSq / Math.max(1, nCenter) - meanLap * meanLap;
+
+      let hint = 'Clear frame — ready to capture.';
+      let ready = true;
+      if (brightness < 45) {
+        hint = 'Improve lighting — scene is too dark.';
+        ready = false;
+      } else if (brightness > 235) {
+        hint = 'Reduce harsh glare or direct sunlight reflection.';
+        ready = false;
+      } else if (sharpness < 65) {
+        hint = 'Hold your camera steady — move closer for sharp focus.';
+        ready = false;
+      } else if (meanLap < 5.5) {
+        hint = 'Keep the leaf or plant inside the frame.';
+        ready = false;
+      }
+      return { ready, hint, brightness: Math.round(brightness), sharpness: Math.round(sharpness) };
+    } catch {
+      return null;
+    }
+  };
+
   // Start Webcam with ideal facingMode for crop inspection
   const startCamera = async (facing = cameraFacingMode) => {
     setCameraError('');
+    setCapturedShot(null);
+    if (typeof window !== 'undefined' && !window.isSecureContext && !['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+      setCameraError('Live camera requires an HTTPS connection. Please open via HTTPS or upload an image file.');
+      setIsCameraActive(false);
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraError('Camera API is unsupported in this browser. Please upload a photo instead.');
+      setIsCameraActive(false);
+      return;
+    }
     try {
       if (streamRef.current) {
         stopCamera();
@@ -579,8 +672,15 @@ export default function App() {
       setIsCameraActive(true);
     } catch (err) {
       console.error("Camera access failed", err);
-      setCameraError(t('cameraPermError'));
-      setActiveTab('upload');
+      const name = err?.name || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setCameraError('Camera permission denied. Allow camera access in your browser settings or upload a photo.');
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setCameraError('No camera device detected on this device. Use Upload Photo or attach from gallery.');
+      } else {
+        setCameraError(t('cameraPermError') || 'Unable to start camera stream. Retry or upload a photo.');
+      }
+      setIsCameraActive(false);
     }
   };
 
@@ -604,13 +704,22 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (activeTab === 'camera') {
+    if (activeTab === 'camera' && !capturedShot) {
       startCamera(cameraFacingMode);
     } else {
       stopCamera();
     }
     return () => stopCamera();
   }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== 'camera' || !isCameraActive || capturedShot) return undefined;
+    const timer = setInterval(() => {
+      const q = evaluateVideoFrameQuality(videoRef.current);
+      if (q) setCameraQuality(q);
+    }, 650);
+    return () => clearInterval(timer);
+  }, [activeTab, isCameraActive, capturedShot]);
 
   const cancelPendingAnalysis = (reason) => {
     if (analyzeAbortRef.current) {
@@ -624,7 +733,7 @@ export default function App() {
     setIsLoading(false);
   };
 
-  // Capture Snapshot from Camera
+  // Capture Snapshot from Camera -> show crisp Retake/Submit preview without auto-streaming frames
   const captureSnapshot = () => {
     setActivePresetKey(null);
     if (!videoRef.current) return;
@@ -634,6 +743,7 @@ export default function App() {
     canvas.height = video.videoHeight || 480;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const frameMetrics = evaluateVideoFrameQuality(video) || cameraQuality;
 
     cancelPendingAnalysis('camera_snapshot');
     canvas.toBlob((blob) => {
@@ -642,28 +752,34 @@ export default function App() {
         type: 'image/jpeg',
         lastModified: Date.now()
       });
-      uploadSeqRef.current += 1;
-      lastFileSignatureRef.current = `snapshot:${snapFile.size}:${snapFile.lastModified}`;
-      console.info('[FloraScan Upload]', {
-        uploadSeq: uploadSeqRef.current,
-        filename: snapFile.name,
-        mimeType: snapFile.type,
-        sizeBytes: snapFile.size,
-        changed: true,
-        source: 'camera'
-      });
-      setSelectedFile(snapFile);
-      setPreviewUrl(URL.createObjectURL(snapFile));
-      setDiagnosisData(null);
-      setAnalysisError(null);
-      setGeminiVerification(null);
-      setFieldFeedback(null);
-      setSelectedCrop('All');
+      const snapUrl = URL.createObjectURL(snapFile);
       stopCamera();
-      setActiveTab('upload');
+      setCapturedShot({ file: snapFile, url: snapUrl, metrics: frameMetrics });
       showToast(t('snapshotSuccess'));
-      handleAnalyze(snapFile);
-    }, 'image/jpeg', 0.88);
+    }, 'image/jpeg', 0.90);
+  };
+
+  const handleRetakeSnapshot = () => {
+    setCapturedShot(null);
+    startCamera(cameraFacingMode);
+  };
+
+  const handleSubmitCapturedShot = () => {
+    if (!capturedShot?.file) return;
+    const snapFile = capturedShot.file;
+    uploadSeqRef.current += 1;
+    lastFileSignatureRef.current = `snapshot:${snapFile.size}:${snapFile.lastModified}`;
+    setSelectedFile(snapFile);
+    setPreviewUrl(capturedShot.url);
+    setCapturedShot(null);
+    setDiagnosisData(null);
+    setAnalysisError(null);
+    setGeminiVerification(null);
+    setFieldFeedback(null);
+    setExtraViews([]);
+    setSelectedCrop('All');
+    setActiveTab('upload');
+    handleAnalyze(snapFile);
   };
 
   // Handle Drag & Drop / Upload File and immediately trigger analysis
@@ -674,6 +790,7 @@ export default function App() {
     setDiagnosisData(null);
     setGeminiVerification(null);
     setFieldFeedback(null);
+    setExtraViews([]);
     setSelectedCrop('All');
 
     if (!file.type.startsWith('image/')) {
@@ -847,12 +964,23 @@ export default function App() {
     });
   };
 
+  const handleAddExtraView = async (organ, e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !file.type.startsWith('image/')) return;
+    const optimized = await compressImage(file);
+    const url = URL.createObjectURL(optimized);
+    setExtraViews((prev) => [...prev.filter((v) => v.organ !== organ).slice(0, 2), { organ, file: optimized, url }]);
+  };
+
   const handleClearScan = () => {
     cancelPendingAnalysis('user_cleared');
     lastFileSignatureRef.current = null;
     if (fileInputRef.current) fileInputRef.current.value = '';
     setSelectedFile(null);
     setPreviewUrl('');
+    setCapturedShot(null);
+    setExtraViews([]);
     setDiagnosisData(null);
     setAnalysisError(null);
     setActivePresetKey(null);
@@ -862,7 +990,7 @@ export default function App() {
   };
 
   // Run AI Analysis with Low Latency Routing & High-Speed Profiling
-  const handleAnalyze = async (fileOverride = null) => {
+  const handleAnalyze = async (fileOverride = null, leafIdOverride = null) => {
     const targetFile = fileOverride instanceof Blob ? fileOverride : selectedFile;
     if (!targetFile) return;
 
@@ -901,10 +1029,19 @@ export default function App() {
       selectedCrop
     });
 
-    // Prepare multipart form data with actual image file and unique request_id
+    // Prepare multipart form data with primary image, optional same-specimen views, and request_id
     const formData = new FormData();
     formData.append('file', targetFile, targetFile.name || 'leaf.jpg');
+    extraViews.forEach((ev) => {
+      if (ev.file) {
+        formData.append('extra_files', ev.file, ev.file.name || `${ev.organ}.jpg`);
+        formData.append('extra_organs', ev.organ);
+      }
+    });
     formData.append('request_id', requestId);
+    if (leafIdOverride != null) {
+      formData.append('selected_leaf_id', String(leafIdOverride));
+    }
     if (selectedCrop && selectedCrop !== 'All') {
       formData.append('crop', selectedCrop);
     }
@@ -916,34 +1053,25 @@ export default function App() {
     let lastHttpStatus = null;
     try {
       console.time('FloraScan: Backend API /predict');
+      const retryDelaysMs = [3000, 6000, 10000];
       let res;
-      try {
-        res = await fetch(`${activeApiBase}/predict`, {
-          method: 'POST',
-          body: formData,
-          signal: controller.signal
-        });
-        if ((res.status === 502 || res.status === 503 || res.status === 504) && !controller.signal.aborted) {
-          await new Promise((r) => setTimeout(r, 3000));
-          if (activeRequestIdRef.current !== requestId || controller.signal.aborted) return;
+      for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+        try {
           res = await fetch(`${activeApiBase}/predict`, {
             method: 'POST',
             body: formData,
             signal: controller.signal
           });
+          if (![502, 503, 504].includes(res.status) || attempt === retryDelaysMs.length || controller.signal.aborted) {
+            break;
+          }
+        } catch (netErr) {
+          if (controller.signal.aborted || activeRequestIdRef.current !== requestId || !(netErr instanceof TypeError) || attempt === retryDelaysMs.length) {
+            throw netErr;
+          }
         }
-      } catch (firstNetErr) {
-        if (!controller.signal.aborted && activeRequestIdRef.current === requestId && firstNetErr instanceof TypeError) {
-          await new Promise((r) => setTimeout(r, 2500));
-          if (activeRequestIdRef.current !== requestId || controller.signal.aborted) return;
-          res = await fetch(`${activeApiBase}/predict`, {
-            method: 'POST',
-            body: formData,
-            signal: controller.signal
-          });
-        } else {
-          throw firstNetErr;
-        }
+        await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+        if (activeRequestIdRef.current !== requestId || controller.signal.aborted) return;
       }
       clearTimeout(timeoutId);
       console.timeEnd('FloraScan: Backend API /predict');
@@ -1163,10 +1291,11 @@ export default function App() {
       formData.append('crop', answerValue);
 
       try {
+        const activeApiBase = await resolvePredictionBaseUrl();
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), PREDICTION_TIMEOUT_MS);
 
-        const res = await fetch(`${API_BASE_URL}/predict`, {
+        const res = await fetch(`${activeApiBase}/predict`, {
           method: 'POST',
           body: formData,
           signal: controller.signal
@@ -1189,14 +1318,16 @@ export default function App() {
     showToast('⚠️ Backend server unreachable for species clarification');
   };
 
-  // Generate & Download PDF Prescription Report
+  // Generate & Download PDF Diagnostic Report
   const handleDownloadPdf = async () => {
     if (!diagnosisData) return;
     setIsGeneratingPdf(true);
     try {
       const filename = await generatePdfReport(diagnosisData, previewUrl, {
-        scanId: diagnosisData.id || `FS-${Date.now().toString().slice(-6)}`,
-        timestamp: new Date().toLocaleString()
+        scanId: diagnosisData.report_id || diagnosisData.id || `FS-${Date.now().toString().slice(-6)}`,
+        timestamp: new Date().toLocaleString(),
+        calculatorResult,
+        nearbyCenters,
       });
       showToast(t('toastPdfExported', { filename }));
     } catch (err) {
@@ -1383,51 +1514,116 @@ export default function App() {
               </div>
             )}
 
-            {/* Camera Pane - Vertical Portrait Aspect Ratio with Flip Camera Button */}
+            {/* Camera Pane - Live Guidance, Error Recovery & Retake Flow */}
             {activeTab === 'camera' && (
               <div className="space-y-3">
-                <div className="relative aspect-[3/4] sm:aspect-video rounded-2xl bg-black overflow-hidden border border-slate-300 dark:border-slate-700 flex items-center justify-center max-h-[60vh] sm:max-h-none shadow-inner">
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className="w-full h-full object-cover"
-                  />
-                  
-                  {/* Camera Reticle Target Overlay */}
-                  <div className="absolute inset-0 pointer-events-none border-2 border-dashed border-emerald-400/50 m-4 sm:m-6 rounded-xl flex items-center justify-center">
-                    <span className="text-[10px] font-mono uppercase tracking-widest text-emerald-400/90 bg-black/50 px-2 py-0.5 rounded backdrop-blur-xs">
-                      {appT.cameraReticle}
-                    </span>
-                  </div>
+                {capturedShot ? (
+                  <>
+                    <div className="relative aspect-[3/4] sm:aspect-video rounded-2xl bg-black overflow-hidden border-2 border-emerald-500/70 flex items-center justify-center max-h-[60vh] sm:max-h-none shadow-inner">
+                      <img src={capturedShot.url} alt="Captured plant specimen preview" className="w-full h-full object-contain" />
+                      <span className={`absolute bottom-3 left-3 right-3 text-center text-[11px] font-bold px-3 py-1.5 rounded-lg backdrop-blur-md ${
+                        capturedShot.metrics?.ready
+                          ? 'bg-emerald-950/85 text-emerald-300 border border-emerald-500/40'
+                          : 'bg-amber-950/90 text-amber-200 border border-amber-500/40'
+                      }`}>
+                        {capturedShot.metrics?.ready ? 'Captured clearly — ready for analysis.' : `Quality hint: ${capturedShot.metrics?.hint}`}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleRetakeSnapshot}
+                        className="min-h-[48px] py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-sm flex items-center justify-center gap-2 border border-slate-300 dark:border-slate-600 cursor-pointer"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        <span>Retake Photo</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSubmitCapturedShot}
+                        className="min-h-[48px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 cursor-pointer"
+                      >
+                        <Play className="w-4 h-4 fill-current" />
+                        <span>Analyze Capture</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="relative aspect-[3/4] sm:aspect-video rounded-2xl bg-black overflow-hidden border border-slate-300 dark:border-slate-700 flex items-center justify-center max-h-[60vh] sm:max-h-none shadow-inner">
+                      <video
+                        ref={videoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="w-full h-full object-cover"
+                      />
 
-                  {/* Camera Flip Button (Front / Rear Toggle) */}
-                  <button
-                    type="button"
-                    onClick={toggleCameraFacing}
-                    className="absolute top-3 right-3 min-w-[44px] min-h-[44px] p-2.5 rounded-full bg-slate-900/80 hover:bg-slate-900 text-white border border-white/20 shadow-xl backdrop-blur-md active:scale-95 transition-transform flex items-center justify-center gap-1.5 cursor-pointer z-10"
-                    title={t('cameraFlip')}
-                    aria-label={t('cameraFlip')}
-                  >
-                    <RotateCcw className="w-4 h-4 text-emerald-400" />
-                    <span className="text-[11px] font-bold text-emerald-300 pr-1">
-                      {cameraFacingMode === 'environment' ? t('cameraRear') : t('cameraFront')}
-                    </span>
-                  </button>
-                </div>
+                      {/* Camera Reticle Target Overlay & Real-Time Local Guidance */}
+                      <div className="absolute inset-0 pointer-events-none border-2 border-dashed border-emerald-400/50 m-4 sm:m-6 rounded-xl flex flex-col items-center justify-between py-2.5 px-2">
+                        <span className="text-[10px] font-mono uppercase tracking-widest text-emerald-400/90 bg-black/55 px-2 py-0.5 rounded backdrop-blur-xs">
+                          {appT.cameraReticle}
+                        </span>
+                        {isCameraActive && (
+                          <span className={`text-[11px] font-bold px-3 py-1 rounded-full backdrop-blur-md shadow ${
+                            cameraQuality.ready
+                              ? 'bg-emerald-950/85 text-emerald-300 border border-emerald-500/40'
+                              : 'bg-amber-950/90 text-amber-200 border border-amber-500/40'
+                          }`}>
+                            {cameraQuality.hint}
+                          </span>
+                        )}
+                      </div>
 
-                {cameraError && <p className="text-xs text-rose-500 dark:text-rose-400 font-medium">{cameraError}</p>}
+                      {/* Camera Flip Button (Front / Rear Toggle) */}
+                      <button
+                        type="button"
+                        onClick={toggleCameraFacing}
+                        className="absolute top-3 right-3 min-w-[44px] min-h-[44px] p-2.5 rounded-full bg-slate-900/80 hover:bg-slate-900 text-white border border-white/20 shadow-xl backdrop-blur-md active:scale-95 transition-transform flex items-center justify-center gap-1.5 cursor-pointer z-10"
+                        title={t('cameraFlip')}
+                        aria-label={t('cameraFlip')}
+                      >
+                        <RotateCcw className="w-4 h-4 text-emerald-400" />
+                        <span className="text-[11px] font-bold text-emerald-300 pr-1">
+                          {cameraFacingMode === 'environment' ? t('cameraRear') : t('cameraFront')}
+                        </span>
+                      </button>
+                    </div>
 
-                {/* Primary Snapshot Capture Button */}
-                <button
-                  type="button"
-                  onClick={captureSnapshot}
-                  className="w-full min-h-[48px] py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 active:scale-95 transition-all cursor-pointer"
-                >
-                  <Camera className="w-5 h-5" />
-                  <span>{appT.snapBtn}</span>
-                </button>
+                    {cameraError && (
+                      <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-700 text-xs text-rose-800 dark:text-rose-200 space-y-2">
+                        <p className="font-semibold">{cameraError}</p>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => startCamera(cameraFacingMode)}
+                            className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold cursor-pointer"
+                          >
+                            Retry Camera
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('upload')}
+                            className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold cursor-pointer"
+                          >
+                            Use Upload Instead
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Primary Snapshot Capture Button */}
+                    <button
+                      type="button"
+                      disabled={!isCameraActive}
+                      onClick={captureSnapshot}
+                      className="w-full min-h-[48px] py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 active:scale-95 transition-all cursor-pointer"
+                    >
+                      <Camera className="w-5 h-5" />
+                      <span>{appT.snapBtn}</span>
+                    </button>
+                  </>
+                )}
               </div>
             )}
 
@@ -1461,11 +1657,11 @@ export default function App() {
             {/* Specimen Preview Area with Optional AI Vision Mask Overlay Toggle */}
             {previewUrl && (
               <div className="space-y-2 p-3 bg-slate-50 dark:bg-slate-850 rounded-xl border border-slate-200 dark:border-slate-700">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 flex-wrap gap-1.5">
                   <span className="font-bold text-slate-700 dark:text-slate-300">{t('specimenVisual')}</span>
-                  <div className="flex items-center gap-1">
-                    {diagnosisData?.contour_overlay && (
-                      <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-200/60 dark:bg-slate-800">
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {(diagnosisData?.contour_overlay || diagnosisData?.images?.detection_overlay || diagnosisData?.images?.isolated_leaf_png) && (
+                      <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-200/60 dark:bg-slate-800 flex-wrap">
                         <button
                           type="button"
                           onClick={() => setActiveImageMode('original')}
@@ -1477,18 +1673,46 @@ export default function App() {
                         >
                           {t('photoBtn')}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setActiveImageMode('overlay')}
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer ${
-                            activeImageMode === 'overlay'
-                              ? 'bg-emerald-600 text-white shadow-xs'
-                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                          }`}
-                        >
-                          <span>{t('visionMaskBtn')}</span>
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse" />
-                        </button>
+                        {diagnosisData?.images?.detection_overlay && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveImageMode('detection')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all cursor-pointer ${
+                              activeImageMode === 'detection'
+                                ? 'bg-amber-500 text-slate-950 shadow-xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            Leaf Box
+                          </button>
+                        )}
+                        {diagnosisData?.images?.isolated_leaf_png && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveImageMode('isolated')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all cursor-pointer ${
+                              activeImageMode === 'isolated'
+                                ? 'bg-sky-600 text-white shadow-xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            BG Removed
+                          </button>
+                        )}
+                        {diagnosisData?.contour_overlay && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveImageMode('overlay')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer ${
+                              activeImageMode === 'overlay'
+                                ? 'bg-emerald-600 text-white shadow-xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            <span>{t('visionMaskBtn')}</span>
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse" />
+                          </button>
+                        )}
                       </div>
                     )}
                     <button
@@ -1501,13 +1725,54 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* Multi-Leaf Selection Bar (Part 7) */}
+                {diagnosisData?.leaf_count > 1 && Array.isArray(diagnosisData.leaf_candidates) && (
+                  <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 text-[11px] flex items-center justify-between flex-wrap gap-1.5">
+                    <span className="font-bold text-amber-900 dark:text-amber-200">
+                      {diagnosisData.leaf_count} leaves detected — select leaf:
+                    </span>
+                    <div className="flex gap-1 flex-wrap">
+                      {diagnosisData.leaf_candidates.map((cand) => (
+                        <button
+                          key={cand.leaf_id}
+                          type="button"
+                          onClick={() => handleAnalyze(null, cand.leaf_id)}
+                          className={`px-2 py-0.5 rounded font-bold cursor-pointer border ${
+                            cand.selected || diagnosisData.selected_leaf_id === cand.leaf_id
+                              ? 'bg-emerald-600 text-white border-emerald-500'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-emerald-500'
+                          }`}
+                        >
+                          Leaf #{cand.leaf_id}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div 
                   className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-cover bg-center shadow-inner"
-                  style={{ backgroundImage: `url('/images/plantation-bg.jpg')` }}
+                  style={
+                    activeImageMode === 'isolated'
+                      ? { backgroundImage: 'repeating-conic-gradient(#cbd5e1 0% 25%, #f1f5f9 0% 50%)', backgroundSize: '16px 16px' }
+                      : { backgroundImage: `url('/images/plantation-bg.jpg')` }
+                  }
                 >
-                  <div className="absolute inset-0 bg-slate-950/65 backdrop-blur-[2px]" />
+                  {activeImageMode !== 'isolated' && <div className="absolute inset-0 bg-slate-950/65 backdrop-blur-[2px]" />}
                   <div className="relative z-10 flex items-center justify-center p-2">
-                    {activeImageMode === 'overlay' && diagnosisData?.contour_overlay ? (
+                    {activeImageMode === 'detection' && diagnosisData?.images?.detection_overlay ? (
+                      <img
+                        src={diagnosisData.images.detection_overlay}
+                        alt="Detected leaf candidates with bounding box selection"
+                        className="w-full max-h-56 object-contain rounded-lg shadow-xl"
+                      />
+                    ) : activeImageMode === 'isolated' && diagnosisData?.images?.isolated_leaf_png ? (
+                      <img
+                        src={diagnosisData.images.isolated_leaf_png}
+                        alt="Background-removed isolated leaf specimen"
+                        className="w-full max-h-56 object-contain rounded-lg shadow-xl"
+                      />
+                    ) : activeImageMode === 'overlay' && diagnosisData?.contour_overlay ? (
                       <img
                         src={diagnosisData.contour_overlay.startsWith('data:') ? diagnosisData.contour_overlay : `data:image/jpeg;base64,${diagnosisData.contour_overlay}`}
                         alt={diagnosisData?.disease ? `OpenCV lesion segmentation overlay showing ${diagnosisData.disease} on ${diagnosisData.crop || 'crop'} leaf` : "OpenCV lesion segmentation overlay"}
@@ -1531,12 +1796,55 @@ export default function App() {
                         <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" /> {t('leafBoundaryRoi')}
                       </span>
                       <span className="flex items-center gap-1 text-rose-400">
-                        <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" /> {t('detectedNecrosis', { pct: diagnosisData.affected_area_pct })}
+                        <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" /> {t('detectedNecrosis', { pct: diagnosisData.affected_area_pct ?? 'Unreliable' })}
                       </span>
                     </div>
                     <p className="text-[10px] text-slate-400 italic">
                       {t('claheTip')}
                     </p>
+                  </div>
+                )}
+
+                {/* Optional Multi-Image Views for the Same Specimen (Section 14) */}
+                {selectedFile && !activePresetKey && (
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+                      <span className="font-semibold">Optional Same-Plant Views ({extraViews.length}/3):</span>
+                      {extraViews.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleAnalyze()}
+                          className="text-emerald-600 dark:text-emerald-400 font-bold hover:underline cursor-pointer"
+                        >
+                          Re-Analyze With Views
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { organ: 'whole_plant', label: '+ Whole Plant' },
+                        { organ: 'flower', label: '+ Flower' },
+                        { organ: 'fruit', label: '+ Fruit' }
+                      ].map((slot) => {
+                        const attached = extraViews.find((v) => v.organ === slot.organ);
+                        return (
+                          <label key={slot.organ} className={`px-2 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer inline-flex items-center gap-1 ${
+                            attached
+                              ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-400 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-emerald-400'
+                          }`}>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              className="sr-only"
+                              onChange={(e) => handleAddExtraView(slot.organ, e)}
+                            />
+                            <span>{attached ? `✓ ${slot.organ.replace('_', ' ')}` : slot.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1620,27 +1928,27 @@ export default function App() {
                       <span>{isVerifyingWithGemini ? t('verifyingGemini') : (t('verifyGeminiBtn') || 'Verify with vision only')}</span>
                     </button>
 
-                    {/* Download Prescription PDF (gated on Mode 2 supported leaf diagnosis) */}
-                    {isDiagnosticReportEligible(diagnosisData) && (
+                    {/* Download Complete PDF Report (available for all valid plant scans) */}
+                    {diagnosisData.status !== 'non_plant' && diagnosisData.visual_analysis?.plant_detected !== 'no' && (
                       <button
                         type="button"
                         onClick={handleDownloadPdf}
                         disabled={isGeneratingPdf}
                         className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
-                        title="Download PDF Diagnostic Prescription"
+                        title="Download Complete PDF Report"
                       >
                         <FileDown className="w-3.5 h-3.5 text-white" />
                         <span>{isGeneratingPdf ? t('pdfGenerating') : t('downloadPdfBtn')}</span>
                       </button>
                     )}
 
-                    {/* Tank Calculator Trigger */}
-                    {diagnosisData.chemical_treatments_allowed !== false && isDiagnosticReportEligible(diagnosisData) && (
+                    {/* Smart Chemical Calculator Trigger */}
+                    {diagnosisData.status !== 'non_plant' && diagnosisData.status !== 'Healthy' && !diagnosisData.is_healthy && (
                       <button
                         type="button"
                         onClick={() => setIsSprayCalcOpen(true)}
                         className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shadow-xs"
-                        title="Open Spray Tank-Mix Dosage Calculator"
+                        title="Open Smart Agricultural Chemical Calculator"
                       >
                         <Calculator className="w-3.5 h-3.5 text-emerald-500" />
                         <span>{t('openSprayCalc')}</span>
@@ -1802,18 +2110,20 @@ export default function App() {
                 {/* Gemini Hybrid Verification Results Card (Only appears if user clicks Verify) */}
                 {geminiVerification && (
                   <div className={`p-4 sm:p-5 rounded-2xl border-2 text-xs space-y-2.5 shadow-md ${
-                    geminiVerification.agrees
+                    geminiVerification.agrees && isDiagnosticReportEligible(diagnosisData)
                       ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-500/60 text-emerald-950 dark:text-emerald-100'
                       : 'bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-400 dark:border-indigo-500/60 text-indigo-950 dark:text-indigo-100'
                   }`}>
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div className="flex items-center gap-2 font-extrabold text-xs sm:text-sm">
-                        <span className="text-base">{geminiVerification.agrees ? '✅' : '🔍'}</span>
+                        <span className="text-base">{geminiVerification.agrees && isDiagnosticReportEligible(diagnosisData) ? '✅' : '🔍'}</span>
                         <span>
-                          {geminiVerification.agrees
+                          {geminiVerification.agrees && isDiagnosticReportEligible(diagnosisData)
                             ? (geminiVerification.confidence != null
                               ? t('geminiVerifiedConfirmed', { confidence: geminiVerification.confidence })
                               : `Visual Verification Confirmed (${geminiVerification.uncertainty || 'low'} uncertainty)`)
+                            : !isDiagnosticReportEligible(diagnosisData)
+                            ? `Visual Observation Summary (${diagnosisData.visual_analysis?.identification_uncertainty || geminiVerification.uncertainty || 'moderate'} uncertainty — Disease Classification Unavailable)`
                             : (geminiVerification.confidence != null
                               ? t('geminiVerifiedSuggested', { confidence: geminiVerification.confidence })
                               : `Visual Inspection Updated (${geminiVerification.image_content_type || 'specimen'})`)}
@@ -1826,7 +2136,7 @@ export default function App() {
                     <p className="leading-relaxed font-semibold text-xs sm:text-sm">
                       {geminiVerification.explanation}
                     </p>
-                    {!geminiVerification.agrees && (
+                    {!geminiVerification.agrees && isDiagnosticReportEligible(diagnosisData) && (
                       <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-indigo-200 dark:border-indigo-800 space-y-2">
                         <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
                           <div>
@@ -1874,15 +2184,24 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Vision vs Offline CNN Explicit Disagreement Banner */}
-                {diagnosisData.visual_analysis?.offline_vision_disagreement?.detected && (
+                {/* Offline Model Capability / Real Disagreement Notice (only show on genuinely unsupported species or minor splits, never duplicate uncertain banner) */}
+                {((diagnosisData.offline_model && !diagnosisData.offline_model.supported && (diagnosisData.status === 'unsupported_species' || diagnosisData.status === 'identification_only')) ||
+                  (diagnosisData.visual_analysis?.offline_vision_disagreement?.detected &&
+                    diagnosisData.visual_analysis?.offline_vision_disagreement?.type !== 'unsupported_species' &&
+                    diagnosisData.status !== 'uncertain')) && (
                   <div className="p-3.5 sm:p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100 text-xs space-y-1">
                     <div className="font-bold flex items-center gap-1.5">
                       <span>⚖️</span>
-                      <span>Vision & Offline Model Comparison Notice</span>
+                      <span>
+                        {diagnosisData.offline_model && !diagnosisData.offline_model.supported
+                          ? 'Offline Classifier Scope & Limitations'
+                          : 'Vision & Offline Model Comparison Notice'}
+                      </span>
                     </div>
                     <p className="leading-relaxed opacity-90">
-                      {diagnosisData.visual_analysis.offline_vision_disagreement.message}
+                      {diagnosisData.offline_model && !diagnosisData.offline_model.supported
+                        ? (diagnosisData.offline_model.message || 'Species not supported by the current offline classification model.')
+                        : diagnosisData.visual_analysis?.offline_vision_disagreement?.message}
                     </p>
                   </div>
                 )}
@@ -1892,98 +2211,255 @@ export default function App() {
                   <div className={`p-4 sm:p-5 rounded-2xl border-2 space-y-2 shadow-md ${
                     diagnosisData.status === 'leaf_required' || diagnosisData.status === 'identification_only'
                       ? 'bg-sky-50/90 dark:bg-sky-950/40 border-sky-400 dark:border-sky-600 text-sky-950 dark:text-sky-100'
-                      : 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-400 dark:border-rose-600 text-rose-950 dark:text-rose-100'
+                      : 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-100'
                   }`}>
                     <div className="flex items-center gap-2 font-black text-xs sm:text-sm">
-                      <span className="text-lg">{diagnosisData.status === 'leaf_required' || diagnosisData.status === 'identification_only' ? '📷' : '⚠️'}</span>
+                      <span className="text-lg">{diagnosisData.status === 'leaf_required' || diagnosisData.status === 'identification_only' ? '📷' : '🔬'}</span>
                       <span>
                         {diagnosisData.status === 'leaf_required'
                           ? 'Plant identified — upload a close-up leaf image to run disease diagnosis.'
                           : diagnosisData.status === 'identification_only' || diagnosisData.status === 'unsupported_species'
-                          ? 'Plant identified, but disease diagnosis is unavailable for this species.'
-                          : 'Unable to identify this plant reliably. Please upload a clearer plant image.'}
+                          ? 'Visible symptoms were analyzed, but a reliable disease classification is not available for this plant species.'
+                          : 'Plant identification is uncertain — partial visual & symptom report generated below.'}
                       </span>
                     </div>
                     <p className="text-xs leading-relaxed font-medium opacity-90">
-                      {diagnosisData.safety_message || diagnosisData.visual_analysis?.suitability_reason || "Disease diagnosis and chemical prescriptions have been withheld because this image cannot be reliably diagnosed."}
+                      {(diagnosisData.safety_message &&
+                        diagnosisData.safety_message !== 'Unable to identify this plant reliably. Please upload a clearer plant image.'
+                          ? diagnosisData.safety_message
+                          : diagnosisData.visual_analysis?.uncertainty_reason ||
+                            diagnosisData.visual_analysis?.visible_characteristics ||
+                            diagnosisData.visual_analysis?.suitability_reason) ||
+                        'Upload a sharper close-up leaf photograph in natural daylight showing veins and leaf margins cleanly.'}
                     </p>
                   </div>
                 )}
 
-                {/* Diagnosis High-Contrast Banner */}
-                <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-slate-100 via-slate-50 to-emerald-50/50 dark:from-slate-850 dark:to-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between flex-wrap gap-4 shadow-xs">
-                  <div>
-                    <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-                      <span className={`text-xs font-extrabold px-3 py-1 rounded-full ${
-                        diagnosisData.status === 'Healthy'
-                          ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-500/30'
-                          : isDiagnosticReportEligible(diagnosisData) && (diagnosisData.status === 'confirmed' || (diagnosisData.confidence ?? 0) >= 80)
-                          ? 'bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-300 dark:border-purple-500/30'
-                          : diagnosisData.status === 'leaf_required' || diagnosisData.status === 'identification_only' || diagnosisData.status === 'unsupported_species'
-                          ? 'bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 border border-sky-300 dark:border-sky-500/30'
-                          : diagnosisData.status === 'likely'
-                          ? 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-500/30'
-                          : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-400 border border-rose-300 dark:border-rose-500/30'
-                      }`}>
-                        {diagnosisData.status_display || (diagnosisData.confidence >= 80 ? t('statusConfirmedDiagnosis') : diagnosisData.confidence >= 65 ? t('statusLikelyDiagnosis') : t('statusLowConfidenceAssessment'))}
-                      </span>
-                      {diagnosisData.visual_analysis?.image_content_type && (
-                        <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700 uppercase tracking-wide">
-                          {diagnosisData.visual_analysis.image_content_type.replace('_', ' ')}
-                        </span>
-                      )}
-                      {(diagnosisData.plant?.name || diagnosisData.crop) && (
-                        <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-750 text-slate-700 dark:text-slate-300">
-                          🌱 {getLocalizedCropName(diagnosisData.plant?.name || diagnosisData.crop, language)}
-                          {(diagnosisData.botanical_host?.botanical_name || diagnosisData.plant?.scientific_name) &&
-                            diagnosisData.botanical_host?.botanical_name !== 'N/A' &&
-                            diagnosisData.botanical_host?.botanical_name !== 'Unconfirmed' && (
-                              <span className="italic opacity-80 ml-1">
-                                ({diagnosisData.botanical_host?.botanical_name || diagnosisData.plant?.scientific_name})
+                {/* Diagnosis / Plant Identification High-Contrast Banner */}
+                {(() => {
+                  const srProf = (diagnosisData.resolved_species && typeof diagnosisData.resolved_species === 'object')
+                    ? diagnosisData.resolved_species
+                    : (diagnosisData.species_resolution?.resolved_species_profile || null);
+                  const idStat = diagnosisData.identification_status || diagnosisData.species_resolution?.status || diagnosisData.status;
+                  const isUncertainSpecies = (
+                    (idStat === 'uncertain' || diagnosisData.status === 'uncertain' || (diagnosisData.requires_manual_verification && !srProf))
+                    && diagnosisData.status !== 'non_plant'
+                    && idStat !== 'invalid_image'
+                  );
+                  const altCandidates = Array.isArray(diagnosisData.alternative_predictions) && diagnosisData.alternative_predictions.length > 0
+                    ? diagnosisData.alternative_predictions
+                    : (Array.isArray(diagnosisData.species_resolution?.alternative_predictions) ? diagnosisData.species_resolution.alternative_predictions : []);
+                  const rankedSpeciesCands = Array.isArray(diagnosisData.species_candidates) && diagnosisData.species_candidates.length > 0
+                    ? diagnosisData.species_candidates
+                    : altCandidates;
+                  const diffDiseases = Array.isArray(diagnosisData.disease_candidates) ? diagnosisData.disease_candidates : [];
+                  const spStatBadge = diagnosisData.species_status;
+                  const disStatBadge = diagnosisData.disease_status;
+
+                  if (isUncertainSpecies) {
+                    return (
+                      <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-50 via-white to-slate-50 dark:from-amber-950/30 dark:via-slate-900 dark:to-slate-850 border-2 border-amber-300 dark:border-amber-700/70 space-y-4 shadow-xs">
+                        <div className="flex items-start justify-between flex-wrap gap-3">
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-extrabold px-3 py-1 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-600">
+                                Plant Identification Uncertain
                               </span>
-                            )}
-                          {diagnosisData.plant?.confidence != null && (
-                            <span className="ml-1.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
-                              {Math.round(diagnosisData.plant.confidence * 1000) / 10}% CNN Host
+                              {diagnosisData.visual_analysis?.image_content_type && (
+                                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700 uppercase tracking-wide">
+                                  {diagnosisData.visual_analysis.image_content_type.replace('_', ' ')}
+                                </span>
+                              )}
+                            </div>
+                            <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                              Plant Identification Uncertain
+                            </h3>
+                            <p className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300">
+                              Unable to confirm plant species. Upload a clear photo showing distinct leaf venation, margins, or fruit/flower context.
+                            </p>
+                          </div>
+                          <div className="text-left sm:text-right bg-white dark:bg-slate-900/80 px-4 py-2.5 rounded-xl border border-amber-200 dark:border-amber-800">
+                            <span className="text-sm sm:text-base font-black uppercase text-amber-700 dark:text-amber-400 block leading-tight">
+                              Manual Verification Required
+                            </span>
+                            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              Species Not Confirmed
+                            </span>
+                          </div>
+                        </div>
+
+                        {rankedSpeciesCands.length > 0 && (
+                          <div className="p-3 rounded-xl bg-white/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                              Candidate Predictions Considered (Not Merged)
+                            </span>
+                            <div className="flex flex-wrap gap-2">
+                              {rankedSpeciesCands.map((cand, cIdx) => (
+                                <span
+                                  key={cIdx}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-semibold"
+                                >
+                                  {cand.source && <span className="text-slate-500 dark:text-slate-400 mr-1">{cand.source}:</span>}
+                                  {cand.common_name}
+                                  {cand.scientific_name && cand.scientific_name !== 'Unconfirmed' && (
+                                    <span className="italic opacity-75 ml-1">({cand.scientific_name})</span>
+                                  )}
+                                  {cand.fused_score != null ? (
+                                    <span className="ml-1 text-[10px] font-bold text-amber-700 dark:text-amber-400">
+                                      · Fusion {Math.round(cand.fused_score * 100)}%
+                                    </span>
+                                  ) : cand.confidence != null && (
+                                    <span className="ml-1 text-[10px] font-bold text-amber-700 dark:text-amber-400">
+                                      · {Math.round(cand.confidence * 1000) / 10}%
+                                    </span>
+                                  )}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {diffDiseases.length > 0 && (
+                          <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                              Differential Disease Signals ({disStatBadge || 'UNCERTAIN'})
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {diffDiseases.slice(0, 4).map((dc, dIdx) => (
+                                <span key={dIdx} className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-medium text-amber-900 dark:text-amber-200">
+                                  {dc.disease}{dc.species ? ` (${dc.species})` : ''}{dc.confidence != null ? ` · ${Math.round(dc.confidence * 100)}%` : ''}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveTab('camera');
+                              startCamera(cameraFacingMode);
+                              fileInputRef.current?.closest('section')?.scrollIntoView({ behavior: 'smooth' });
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-xs cursor-pointer active:scale-95 transition-all"
+                          >
+                            📷 Scan Again
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleClearScan();
+                              setActiveTab('upload');
+                              setTimeout(() => fileInputRef.current?.click(), 80);
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-750 text-slate-800 dark:text-slate-100 text-xs font-bold border border-slate-300 dark:border-slate-600 shadow-xs cursor-pointer active:scale-95 transition-all"
+                          >
+                            📁 Upload Another Image
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (selectedFile && !isVerifyingWithGemini) {
+                                handleRunGeminiVerification();
+                              } else {
+                                document.getElementById('nearbyCentersAnchor')?.scrollIntoView({ behavior: 'smooth' });
+                              }
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 text-xs font-bold border border-indigo-200 dark:border-indigo-700 shadow-xs cursor-pointer active:scale-95 transition-all"
+                          >
+                            🧑‍🌾 Request Expert Verification
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const canonicalCommon = srProf?.common_name || diagnosisData.plant?.name || diagnosisData.crop || 'Identification Summary';
+                  const canonicalSci = srProf?.scientific_name || diagnosisData.botanical_host?.botanical_name || diagnosisData.plant?.scientific_name;
+                  const canonicalMeta = srProf
+                    ? `${srProf.family} · ${srProf.category}`
+                    : (diagnosisData.visual_analysis?.plant_category || diagnosisData.botanical_host?.category || '');
+
+                  return (
+                    <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-slate-100 via-slate-50 to-emerald-50/50 dark:from-slate-850 dark:to-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between flex-wrap gap-4 shadow-xs">
+                      <div>
+                        <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                          <span className={`text-xs font-extrabold px-3 py-1 rounded-full ${
+                            diagnosisData.status === 'Healthy'
+                              ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-500/30'
+                              : isDiagnosticReportEligible(diagnosisData) && (diagnosisData.status === 'confirmed' || (diagnosisData.confidence ?? 0) >= 80)
+                              ? 'bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-300 dark:border-purple-500/30'
+                              : diagnosisData.status === 'leaf_required' || diagnosisData.status === 'identification_only' || diagnosisData.status === 'unsupported_species'
+                              ? 'bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 border border-sky-300 dark:border-sky-500/30'
+                              : diagnosisData.status === 'likely'
+                              ? 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-500/30'
+                              : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-400 border border-rose-300 dark:border-rose-500/30'
+                          }`}>
+                            {diagnosisData.status_display || (diagnosisData.confidence >= 80 ? t('statusConfirmedDiagnosis') : diagnosisData.confidence >= 65 ? t('statusLikelyDiagnosis') : t('statusLowConfidenceAssessment'))}
+                          </span>
+                          {diagnosisData.visual_analysis?.image_content_type && (
+                            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700 uppercase tracking-wide">
+                              {diagnosisData.visual_analysis.image_content_type.replace('_', ' ')}
                             </span>
                           )}
-                        </span>
-                      )}
-                    </div>
-                    <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                      {isDiagnosticReportEligible(diagnosisData)
-                        ? getLocalizedDiseaseName(diagnosisData.disease, language)
-                        : (diagnosisData.plant?.name || diagnosisData.crop || 'Identification Summary')}
-                    </h3>
-                    <p className="text-xs sm:text-sm italic font-medium text-slate-500 dark:text-slate-400 mt-0.5">
-                      {isDiagnosticReportEligible(diagnosisData)
-                        ? diagnosisData.scientific_name
-                        : (diagnosisData.visual_analysis?.plant_category || diagnosisData.botanical_host?.category || '')}
-                    </p>
-                  </div>
+                          {canonicalCommon && diagnosisData.status !== 'non_plant' && (
+                            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-750 text-slate-700 dark:text-slate-300">
+                              🌱 {getLocalizedCropName(canonicalCommon, language)}
+                              {canonicalSci && canonicalSci !== 'N/A' && canonicalSci !== 'Unconfirmed' && (
+                                <span className="italic opacity-80 ml-1">
+                                  ({canonicalSci})
+                                </span>
+                              )}
+                              {spStatBadge && (
+                                <span className="ml-1.5 text-[10px] font-bold text-sky-700 dark:text-sky-400 uppercase">
+                                  · {spStatBadge}
+                                </span>
+                              )}
+                              {diagnosisData.plant?.confidence != null && (
+                                <span className="ml-1.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                                  {Math.round(diagnosisData.plant.confidence * 1000) / 10}% Host
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                          {isDiagnosticReportEligible(diagnosisData)
+                            ? getLocalizedDiseaseName(diagnosisData.disease, language)
+                            : getLocalizedCropName(canonicalCommon, language)}
+                        </h3>
+                        <p className="text-xs sm:text-sm italic font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                          {isDiagnosticReportEligible(diagnosisData)
+                            ? (diagnosisData.scientific_name || canonicalSci)
+                            : (canonicalSci && canonicalSci !== 'N/A' && canonicalSci !== 'Unconfirmed' ? `${canonicalSci}${canonicalMeta ? ` · ${canonicalMeta}` : ''}` : canonicalMeta)}
+                        </p>
+                      </div>
 
-                  <div className="text-left sm:text-right bg-white dark:bg-slate-900/80 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-750">
-                    {diagnosisData.confidence != null ? (
-                      <>
-                        <span className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400 block leading-tight">{diagnosisData.confidence}%</span>
-                        <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                          PyTorch CNN Score
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="text-base sm:text-lg font-black uppercase text-slate-800 dark:text-slate-100 block leading-tight">
-                          {diagnosisData.visual_analysis?.identification_uncertainty
-                            ? `${diagnosisData.visual_analysis.identification_uncertainty} Uncertainty`
-                            : 'Mode 1 ID'}
-                        </span>
-                        <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                          {diagnosisData.visual_analysis?.identification_source || 'Gemini Vision'}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </div>
+                      <div className="text-left sm:text-right bg-white dark:bg-slate-900/80 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-750">
+                        {diagnosisData.confidence != null ? (
+                          <>
+                            <span className="text-2xl sm:text-3xl font-black font-mono text-emerald-600 dark:text-emerald-400 block leading-tight">{diagnosisData.confidence}%</span>
+                            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              PyTorch CNN Score
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="text-base sm:text-lg font-black uppercase text-slate-800 dark:text-slate-100 block leading-tight">
+                              {diagnosisData.visual_analysis?.identification_uncertainty
+                                ? `${diagnosisData.visual_analysis.identification_uncertainty} Uncertainty`
+                                : 'Mode 1 ID'}
+                            </span>
+                            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              {diagnosisData.visual_analysis?.identification_source || 'Gemini Vision'}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Mode 1: Visual Content & Plant Identification Summary */}
                 {diagnosisData.visual_analysis && (
@@ -2004,18 +2480,49 @@ export default function App() {
                         </strong>
                       </div>
                       <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                        <span className="text-[10px] uppercase text-slate-400 block font-bold">Plant Category</span>
-                        <strong className="text-slate-800 dark:text-slate-100">
-                          {diagnosisData.visual_analysis.plant_category || 'Plant Specimen'}
+                        <span className="text-[10px] uppercase text-slate-400 block font-bold">Leaf &amp; Segmentation</span>
+                        <strong className={
+                          diagnosisData.leaf_detected
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : (diagnosisData.visual_analysis?.image_content_type === 'leaf' || diagnosisData.is_leaf)
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }>
+                          {diagnosisData.leaf_detected
+                            ? `${diagnosisData.leaf_count || 1} Leaf · Seg: ${diagnosisData.segmentation_quality || diagnosisData.segmentation_status || 'ok'}`
+                            : (diagnosisData.visual_analysis?.image_content_type === 'leaf' || diagnosisData.is_leaf)
+                            ? 'Leaf visible, but automated segmentation was unsuccessful.'
+                            : 'No Leaf Detected'}
                         </strong>
                       </div>
                       <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                        <span className="text-[10px] uppercase text-slate-400 block font-bold">Disease Diagnosis Eligible</span>
+                        <span className="text-[10px] uppercase text-slate-400 block font-bold">Disease Support</span>
                         <strong className={diagnosisData.visual_analysis.suitable_for_disease_diagnosis ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
-                          {diagnosisData.visual_analysis.suitable_for_disease_diagnosis ? 'Yes (Close-Up Leaf)' : 'Mode 1 ID Only'}
+                          {diagnosisData.visual_analysis.suitable_for_disease_diagnosis ? 'Supported (Close-Up Leaf)' : 'Identification Only'}
                         </strong>
                       </div>
                     </div>
+                    {Array.isArray(diagnosisData.warnings) && diagnosisData.warnings.length > 0 && (
+                      <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-[11px] text-amber-900 dark:text-amber-200 space-y-0.5">
+                        {diagnosisData.warnings.map((w, wi) => (
+                          <p key={wi}>• {w}</p>
+                        ))}
+                      </div>
+                    )}
+                    {(diagnosisData.image_observations?.leaf_color || diagnosisData.image_observations?.leaf_shape) && (
+                      <div className="flex flex-wrap gap-2 text-[11px] text-slate-600 dark:text-slate-300 pt-1">
+                        {diagnosisData.image_observations?.leaf_color && (
+                          <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                            <strong>Leaf Color:</strong> {diagnosisData.image_observations.leaf_color}
+                          </span>
+                        )}
+                        {diagnosisData.image_observations?.leaf_shape && (
+                          <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                            <strong>Leaf Shape:</strong> {diagnosisData.image_observations.leaf_shape}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     {diagnosisData.visual_analysis.visible_characteristics && (
                       <p className="text-slate-700 dark:text-slate-300 leading-relaxed pt-1">
                         <strong>Observed Features:</strong> {diagnosisData.visual_analysis.visible_characteristics}
@@ -2026,10 +2533,36 @@ export default function App() {
                         <strong>Uncertainty Note:</strong> {diagnosisData.visual_analysis.uncertainty_reason}
                       </p>
                     )}
+                    {diagnosisData.species_resolution && (
+                      <div className="mt-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            Species Resolution &amp; Multi-Model Signals
+                          </span>
+                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                            {diagnosisData.species_resolution.status} · {diagnosisData.species_resolution.agreement ? 'Agreed' : 'Disagreed'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-3 text-[11px] text-slate-600 dark:text-slate-300">
+                          {diagnosisData.species_resolution.gemini_prediction?.species && (
+                            <span><strong>Gemini Vision:</strong> {diagnosisData.species_resolution.gemini_prediction.species} ({diagnosisData.species_resolution.gemini_prediction.uncertainty || 'moderate'} uncertainty)</span>
+                          )}
+                          {diagnosisData.species_resolution.cnn_prediction?.species && (
+                            <span><strong>Offline v1 CNN:</strong> {diagnosisData.species_resolution.cnn_prediction.species} ({Math.round((diagnosisData.species_resolution.cnn_prediction.confidence || 0) * 1000) / 10}%)</span>
+                          )}
+                          {diagnosisData.species_resolution.v2_prediction?.species && (
+                            <span><strong>Multi-Domain v2 CNN:</strong> {diagnosisData.species_resolution.v2_prediction.species} ({Math.round((diagnosisData.species_resolution.v2_prediction.confidence || 0) * 1000) / 10}%)</span>
+                          )}
+                        </div>
+                        {diagnosisData.species_resolution.reason && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">{diagnosisData.species_resolution.reason}</p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {isDiagnosticReportEligible(diagnosisData) && (<>
+                {(isDiagnosticReportEligible(diagnosisData) || ['unsupported_species', 'identification_only', 'uncertain', 'leaf_required', 'unrecognized_species', 'insufficient_quality'].includes(diagnosisData.status)) && diagnosisData.status !== 'non_plant' && (<>
 
                 {/* Standardized Plant Health & Diagnostic Report Card */}
                 {diagnosisData.diagnostic_report_markdown && (
@@ -2097,18 +2630,32 @@ export default function App() {
 
                 {/* Compact 2x2 Responsive Metric Grid Cards (Direct Sunlight / Mobile Field View) */}
                 <div className="grid grid-cols-2 gap-3 sm:gap-4">
-                  {/* Card 1: AI Confidence Metric */}
+                  {/* Card 1: AI Confidence / Limitations Metric */}
                   <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 flex flex-col justify-between shadow-xs">
                     <div className="flex items-center justify-between">
                       <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">{t('statConfidence')}</span>
                       <span className="text-xs">🎯</span>
                     </div>
                     <div className="my-2">
-                      <strong className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400 tracking-tight">
-                        {diagnosisData.confidence}%
-                      </strong>
+                      {diagnosisData.confidence != null ? (
+                        <strong className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400 tracking-tight">
+                          {diagnosisData.confidence}%
+                        </strong>
+                      ) : (
+                        <strong className="text-sm font-black uppercase text-amber-700 dark:text-amber-400 tracking-tight">
+                          {diagnosisData.botanical_host?.confidence_percent != null
+                            ? `${diagnosisData.botanical_host.confidence_percent}% Species ID`
+                            : 'Classification Unavailable'}
+                        </strong>
+                      )}
                     </div>
-                    <span className="text-[10px] text-slate-400 dark:text-slate-500">{t('softmaxProb')}</span>
+                    <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                      {diagnosisData.confidence != null
+                        ? t('softmaxProb')
+                        : diagnosisData.status === 'uncertain'
+                        ? 'Disease diagnosis withheld pending species verification'
+                        : 'Disease classifier unsupported for this species'}
+                    </span>
                   </div>
 
                   {/* Card 2: Lesion Surface Area */}
@@ -2118,15 +2665,23 @@ export default function App() {
                       <span className="text-xs">🍂</span>
                     </div>
                     <div className="my-2">
-                      <strong className="text-2xl font-black font-mono text-slate-900 dark:text-white tracking-tight">
-                        {diagnosisData.affected_area_pct}%
-                      </strong>
-                      <div className="w-full bg-slate-200 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden mt-1.5">
-                        <div
-                          className="bg-emerald-500 h-full rounded-full transition-all duration-500"
-                          style={{ width: `${Math.max(4, diagnosisData.affected_area_pct)}%` }}
-                        />
-                      </div>
+                      {diagnosisData.affected_area_pct !== null && diagnosisData.affected_area_pct !== undefined ? (
+                        <>
+                          <strong className="text-2xl font-black font-mono text-slate-900 dark:text-white tracking-tight">
+                            {diagnosisData.affected_area_pct}%
+                          </strong>
+                          <div className="w-full bg-slate-200 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden mt-1.5">
+                            <div
+                              className="bg-emerald-500 h-full rounded-full transition-all duration-500"
+                              style={{ width: `${Math.max(4, diagnosisData.affected_area_pct)}%` }}
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                          {diagnosisData.lesion_metrics?.affected_area_note || 'Affected area could not be estimated reliably.'}
+                        </p>
+                      )}
                     </div>
                     <span className="text-[10px] text-slate-400 dark:text-slate-500">{t('hsvNecrosisArea')}</span>
                   </div>
@@ -2179,15 +2734,77 @@ export default function App() {
                     <span>📖</span> Disease Description
                   </h4>
                   <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
-                    {diagnosisData.description || 'Information unavailable'}
+                    {diagnosisData.diagnosis_description || diagnosisData.description || 'Information unavailable'}
                   </p>
+                  {Array.isArray(diagnosisData.disease_candidates) && diagnosisData.disease_candidates.length > 1 && (
+                    <div className="pt-1.5 flex flex-wrap gap-1.5 text-[11px]">
+                      <span className="font-bold text-slate-500 dark:text-slate-400 mr-1">Differential Candidates:</span>
+                      {diagnosisData.disease_candidates.slice(0, 4).map((dc, idx) => (
+                        <span key={idx} className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300">
+                          {dc.disease}{dc.confidence != null ? ` (${Math.round(dc.confidence * 100)}%)` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
-                {/* Visual Symptoms Observed */}
+                {/* Disease Region Visualizations (Leaf Mask, Lesion Mask, Contour Overlay) */}
+                {(diagnosisData.contour_overlay || diagnosisData.images?.leaf_mask || diagnosisData.images?.lesion_mask) && (
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <span>🖼️</span> Disease Region Visualization
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center text-[11px]">
+                      {diagnosisData.images?.leaf_mask && (
+                        <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+                          <img src={diagnosisData.images.leaf_mask} alt="Segmented leaf mask" className="w-full h-32 object-contain rounded" />
+                          <span className="text-slate-500 dark:text-slate-400 font-semibold block">Leaf Mask</span>
+                        </div>
+                      )}
+                      {diagnosisData.images?.lesion_mask && (
+                        <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+                          <img src={diagnosisData.images.lesion_mask} alt="Suspected lesion mask" className="w-full h-32 object-contain rounded" />
+                          <span className="text-slate-500 dark:text-slate-400 font-semibold block">Suspected Lesion Mask</span>
+                        </div>
+                      )}
+                      {diagnosisData.contour_overlay && (
+                        <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+                          <img
+                            src={diagnosisData.contour_overlay.startsWith('data:') ? diagnosisData.contour_overlay : `data:image/jpeg;base64,${diagnosisData.contour_overlay}`}
+                            alt="Lesion contour overlay"
+                            className="w-full h-32 object-contain rounded"
+                          />
+                          <span className="text-slate-500 dark:text-slate-400 font-semibold block">Overlay Visualization</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Visual Symptoms Observed (AI + OpenCV) */}
                 <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                     <span>🔍</span> {t('visualSymptomsTitle') || 'Visible Symptoms'}
                   </h4>
+                  {diagnosisData.visual_symptoms?.description && (
+                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
+                      {diagnosisData.visual_symptoms.description}
+                    </p>
+                  )}
+                  {(diagnosisData.visual_symptoms?.spot_color || diagnosisData.visual_symptoms?.distribution) && (
+                    <div className="flex flex-wrap gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                      {diagnosisData.visual_symptoms?.spot_color && diagnosisData.visual_symptoms.spot_color !== 'unspecified' && (
+                        <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                          <strong>Color:</strong> {diagnosisData.visual_symptoms.spot_color}
+                        </span>
+                      )}
+                      {diagnosisData.visual_symptoms?.distribution && diagnosisData.visual_symptoms.distribution !== 'unspecified' && (
+                        <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                          <strong>Distribution:</strong> {diagnosisData.visual_symptoms.distribution}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {Array.isArray(diagnosisData.symptoms) && diagnosisData.symptoms.length > 0 ? (
                     <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-slate-300">
                       {diagnosisData.symptoms.map((symp, sIdx) => (
@@ -2197,29 +2814,109 @@ export default function App() {
                         </li>
                       ))}
                     </ul>
-                  ) : (
-                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">Information unavailable</p>
+                  ) : !diagnosisData.visual_symptoms?.description ? (
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">No prominent spot abnormalities detected.</p>
+                  ) : null}
+                </div>
+
+                {/* Detailed Disease Description Summary & Supporting Evidence */}
+                {(diagnosisData.final_description?.summary || (Array.isArray(diagnosisData.disease_analysis?.supporting_evidence) && diagnosisData.disease_analysis.supporting_evidence.length > 0)) && (
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <span>📖</span> Detailed Disease Description &amp; Supporting Evidence
+                    </h4>
+                    {diagnosisData.final_description?.summary && (
+                      <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
+                        {diagnosisData.final_description.summary}
+                      </p>
+                    )}
+                    {Array.isArray(diagnosisData.disease_analysis?.supporting_evidence) && diagnosisData.disease_analysis.supporting_evidence.length > 0 && (
+                      <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-300 pt-1">
+                        {diagnosisData.disease_analysis.supporting_evidence.map((ev, eIdx) => (
+                          <li key={eIdx} className="flex items-start gap-1.5">
+                            <span className="text-emerald-500 font-bold">•</span>
+                            <span>{ev}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                {/* Possible Conditions & Alternative Explanations */}
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <span>🔬</span> Possible Disease Classification &amp; Differentials
+                  </h4>
+                  <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
+                    {Array.isArray(diagnosisData.possible_conditions) && diagnosisData.possible_conditions.length > 0
+                      ? diagnosisData.possible_conditions.join('; ')
+                      : (diagnosisData.causes || 'Trained disease classification unavailable; verify symptoms with a plant pathologist.')}
+                  </p>
+                  {Array.isArray(diagnosisData.alternative_explanations) && diagnosisData.alternative_explanations.length > 0 && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <strong>Alternative explanations:</strong> {diagnosisData.alternative_explanations.join('; ')}
+                    </p>
+                  )}
+                  {Array.isArray(diagnosisData.final_description?.recommended_next_steps) && diagnosisData.final_description.recommended_next_steps.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 block">
+                        Recommended Next Steps
+                      </span>
+                      <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-300">
+                        {diagnosisData.final_description.recommended_next_steps.map((step, stIdx) => (
+                          <li key={stIdx} className="flex items-start gap-1.5">
+                            <span className="text-blue-500 font-bold">→</span>
+                            <span>{step}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
                 </div>
 
-                {/* Possible Causes & Etiology */}
-                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                    <span>🔬</span> Possible Causes & Pathogen
-                  </h4>
-                  <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
-                    {diagnosisData.causes || 'Information unavailable'}
-                  </p>
-                </div>
+                {/* Disease Category, Transmission & Progression Details */}
+                {diagnosisData.disease_info && (
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+                    <h4 className="font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <span>🧬</span> Disease Profile, Transmission &amp; Progression
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-700 dark:text-slate-300">
+                      <p><strong>Category:</strong> {diagnosisData.disease_info.category || diagnosisData.disease_category || 'Unknown'}</p>
+                      <p><strong>Plant Family:</strong> {diagnosisData.plant_family || 'Not available'}</p>
+                      <p><strong>Environmental Conditions:</strong> {diagnosisData.disease_info.environmental_conditions}</p>
+                      <p><strong>Transmission:</strong> {diagnosisData.disease_info.transmission}</p>
+                      <p><strong>Disease Progression:</strong> {diagnosisData.disease_info.progression}</p>
+                      <p><strong>Potential Crop Impact:</strong> {diagnosisData.disease_info.crop_impact}</p>
+                    </div>
+                  </div>
+                )}
 
-                {/* Prevention Methods & Cultural Practices */}
+                {/* Immediate Actions (Disease-Specific) */}
+                {Array.isArray(diagnosisData.treatment?.immediate_actions) && diagnosisData.treatment.immediate_actions.length > 0 && (
+                  <div className="p-4 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/40 space-y-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                      <span>⚡</span> Immediate Actions
+                    </h4>
+                    <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-300">
+                      {diagnosisData.treatment.immediate_actions.map((act, aIdx) => (
+                        <li key={aIdx} className="flex items-start gap-1.5">
+                          <span className="text-amber-600 font-bold">•</span>
+                          <span>{act}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Prevention Methods & Cultural Practices (all plant scans) */}
                 <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                    <span>🛡️</span> Prevention & Cultural Management
+                    <span>🛡️</span> Prevention &amp; Cultural Management
                   </h4>
-                  {Array.isArray(diagnosisData.prevention) && diagnosisData.prevention.length > 0 ? (
+                  {Array.isArray(diagnosisData.treatment?.prevention || diagnosisData.prevention) && (diagnosisData.treatment?.prevention || diagnosisData.prevention).length > 0 ? (
                     <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-slate-300">
-                      {diagnosisData.prevention.map((prev, pIdx) => (
+                      {(diagnosisData.treatment?.prevention || diagnosisData.prevention).map((prev, pIdx) => (
                         <li key={pIdx} className="flex items-start gap-1.5">
                           <span className="text-blue-500 font-bold">•</span>
                           <span>{prev}</span>
@@ -2228,13 +2925,13 @@ export default function App() {
                     </ul>
                   ) : (
                     <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
-                      {diagnosisData.cultural_remedy || (Array.isArray(diagnosisData.cultural_management) && diagnosisData.cultural_management.length > 0 ? diagnosisData.cultural_management.join('; ') : 'Information unavailable')}
+                      {diagnosisData.cultural_remedy || (Array.isArray(diagnosisData.cultural_management) && diagnosisData.cultural_management.length > 0 ? diagnosisData.cultural_management.join('; ') : 'Maintain root-zone watering and clean canopy ventilation.')}
                     </p>
                   )}
                 </div>
 
-                {/* Chemical Fungicides & Dilution Rates Table (Safety Gated) */}
-                {diagnosisData.chemical_treatments_allowed !== false && diagnosisData.status !== 'Healthy' && diagnosisData.status !== 'uncertain' && !diagnosisData.unsupported && diagnosisData.confidence >= 65 && (diagnosisData.active_ingredients?.length > 0 || diagnosisData.chemical_remedies?.length > 0) ? (
+                {/* Chemical Fungicides & Dilution Rates Table (Strictly Safety Gated on Verified Diagnosis) */}
+                {isDiagnosticReportEligible(diagnosisData) && diagnosisData.chemical_treatments_allowed !== false && diagnosisData.status !== 'Healthy' && diagnosisData.status !== 'uncertain' && !diagnosisData.unsupported && diagnosisData.confidence >= 65 && (diagnosisData.active_ingredients?.length > 0 || diagnosisData.chemical_remedies?.length > 0) ? (
                   <div className="space-y-3">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {t('treatmentChemical')}
@@ -2269,7 +2966,7 @@ export default function App() {
                       </table>
                     </div>
 
-                    {/* Tank Mix Recommendation with Quick-Calculator Button */}
+                    {/* Tank Mix Recommendation with Smart Chemical Calculator Button */}
                     <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-750 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm">
                       <div className="flex items-start gap-2.5">
                         <span className="text-xl">🧪</span>
@@ -2299,7 +2996,6 @@ export default function App() {
                     </p>
                   </div>
                 ) : (
-                  /* Gated Chemical Treatment Notice for Low-Confidence / Uncertain / Non-Leaf Results */
                   <div className="p-4 rounded-xl bg-slate-100 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 space-y-2">
                     <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
                       <span className="text-base">🛡️</span>
@@ -2308,11 +3004,27 @@ export default function App() {
                     <p className="leading-relaxed">
                       {diagnosisData.chemical_notice || 'Specific chemical treatment requires verification with a qualified agricultural expert and local product-label guidance.'}
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => setIsSprayCalcOpen(true)}
+                      className="mt-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-emerald-700 dark:text-emerald-400 font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Calculator className="w-3.5 h-3.5" /> Open Manual Label Chemical Calculator
+                    </button>
+                  </div>
+                )}
+
+                {calculatorResult?.valid && (
+                  <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-xs text-blue-900 dark:text-blue-200 flex items-center justify-between flex-wrap gap-2">
+                    <span>
+                      <strong>Saved Spray Calculation:</strong> {calculatorResult.productName} — <strong>{calculatorResult.totalProductDisplay}</strong> for {calculatorResult.fieldArea} {calculatorResult.areaUnit} ({calculatorResult.areaHectares} ha){calculatorResult.tankLoads != null ? ` across ${calculatorResult.tankLoads} tanks` : ''}.
+                    </span>
+                    <button type="button" onClick={() => setIsSprayCalcOpen(true)} className="font-bold underline cursor-pointer">Edit</button>
                   </div>
                 )}
 
                 {/* Spraying Schedule (if chemicals allowed) */}
-                {diagnosisData.spraying_schedule && diagnosisData.chemical_treatments_allowed !== false && diagnosisData.confidence >= 60 && (
+                {isDiagnosticReportEligible(diagnosisData) && diagnosisData.spraying_schedule && diagnosisData.chemical_treatments_allowed !== false && diagnosisData.confidence >= 60 && (
                   <div className="space-y-3">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {t('secSchedule')}
@@ -2330,20 +3042,50 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Cultural & Organic Agronomic Recommendations (Requirement 10 & 14) */}
+                {/* Cultural, Organic & Biological Recommendations */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs sm:text-sm">
                     <strong className="text-emerald-700 dark:text-emerald-400 block font-bold">🌱 {t('treatmentOrganic')}</strong>
-                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed">{diagnosisData.organic_remedy || 'Information unavailable'}</p>
+                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                      {(Array.isArray(diagnosisData.treatment?.biological) && diagnosisData.treatment.biological.length > 0)
+                        ? diagnosisData.treatment.biological.join('; ')
+                        : (diagnosisData.organic_remedy || 'Prioritize biological sanitation and local agricultural extension guidance.')}
+                    </p>
                   </div>
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs sm:text-sm">
                     <strong className="text-blue-700 dark:text-blue-400 block font-bold">🚜 {t('culturalSanitation')}</strong>
-                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed">{diagnosisData.cultural_remedy || 'Information unavailable'}</p>
+                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed">{diagnosisData.cultural_remedy || (Array.isArray(diagnosisData.treatment?.prevention) ? diagnosisData.treatment.prevention.join('; ') : 'Prune diseased foliage and sterilize tools.')}</p>
                   </div>
                 </div>
 
-                {/* ── Find Nearby Agrochemical Shops ── */}
-                <NearbyShopsCard diagnosisData={diagnosisData} />
+                {/* Recovery & Follow-up Guidance */}
+                {diagnosisData.treatment?.follow_up && (
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+                    <h4 className="font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <span>📈</span> Recovery &amp; Follow-up Monitoring
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700 dark:text-slate-300">
+                      <p><strong>Monitoring Schedule:</strong> {diagnosisData.treatment.follow_up.monitoring_schedule}</p>
+                      <p><strong>When to Recheck:</strong> {diagnosisData.treatment.follow_up.when_to_recheck}</p>
+                      <p><strong>Signs of Improvement:</strong> {diagnosisData.treatment.follow_up.signs_of_improvement}</p>
+                      <p><strong>Signs of Worsening:</strong> {diagnosisData.treatment.follow_up.signs_of_worsening}</p>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <strong>Expert Escalation:</strong> {diagnosisData.treatment.follow_up.expert_intervention}
+                    </p>
+                  </div>
+                )}
+
+                {/* Find Nearby Agricultural Service Centers (Permission-Gated & Non-Fabricated) */}
+                <div id="nearbyCentersAnchor">
+                  <NearbyShopsCard diagnosisData={diagnosisData} onCentersRetrieved={setNearbyCenters} />
+                </div>
+
+                {Array.isArray(diagnosisData.sources) && diagnosisData.sources.length > 0 && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    <strong>Agricultural Guidance Sources:</strong> {diagnosisData.sources.join(' • ')}
+                  </p>
+                )}
 
                 </>)}
 
@@ -2391,6 +3133,10 @@ export default function App() {
         isOpen={isSprayCalcOpen}
         onClose={() => setIsSprayCalcOpen(false)}
         diagnosisData={diagnosisData}
+        onCalculationChange={setCalculatorResult}
+        userProfile={userProfile}
+        authToken={token}
+        onSavePreferences={isAuthenticated ? updateProfile : null}
       />
       <ScanHistoryModal
         isOpen={isHistoryOpen}

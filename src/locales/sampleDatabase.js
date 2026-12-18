@@ -428,6 +428,22 @@ export function getLocalizedDiseaseName(diseaseName, lang = 'en') {
 export function getLocalizedCropName(crop, lang = 'en') {
   if (!crop) return '';
   const normLang = ['en', 'kn', 'hi'].includes(lang) ? lang : 'en';
+  const raw = String(crop).trim();
+  const rawLow = raw.toLowerCase();
+
+  // Never extract a partial crop match (e.g. 'Rose' out of 'Apple / Rose') from uncertain/merged/non-plant labels
+  if (
+    rawLow.includes('/') ||
+    rawLow.includes('uncertain') ||
+    rawLow.includes('unknown') ||
+    rawLow.includes('unconfirmed') ||
+    rawLow.includes('no plant') ||
+    rawLow.includes('multiple plant') ||
+    rawLow.includes('conflicting') ||
+    rawLow.includes('not confirmed')
+  ) {
+    return raw;
+  }
 
   const map = {
     'Tomato': { en: 'Tomato', kn: 'ಟೊಮ್ಯಾಟೊ (Tomato)', hi: 'टमाटर (Tomato)' },
@@ -436,19 +452,33 @@ export function getLocalizedCropName(crop, lang = 'en') {
     'Pepper': { en: 'Pepper', kn: 'ಮೆಣಸಿನಕಾಯಿ (Pepper)', hi: 'मिर्च (Pepper)' },
     'Cucumber': { en: 'Cucumber', kn: 'ಸೌತೆಕಾಯಿ (Cucumber)', hi: 'खीरा (Cucumber)' },
     'Citrus': { en: 'Citrus', kn: 'ನಿಂಬೆ / ಸಿಟ್ರಸ್', hi: 'नींबू वर्गीय (Citrus)' },
+    'Orange': { en: 'Orange', kn: 'ಕಿತ್ತಳೆ (Orange)', hi: 'संतरा (Orange)' },
+    'Lemon': { en: 'Lemon', kn: 'ನಿಂಬೆ (Lemon)', hi: 'नींबू (Lemon)' },
     'Apple': { en: 'Apple', kn: 'ಸೇಬು (Apple)', hi: 'सेब (Apple)' },
+    'Mango': { en: 'Mango', kn: 'ಮಾವು (Mango)', hi: 'आम (Mango)' },
+    'Neem': { en: 'Neem', kn: 'ಬೇವು (Neem)', hi: 'नीम (Neem)' },
+    'Hibiscus': { en: 'Hibiscus', kn: 'ದಾಸವಾಳ (Hibiscus)', hi: 'गुड़हल (Hibiscus)' },
+    'Banana': { en: 'Banana', kn: 'ಬಾಳೆ (Banana)', hi: 'केला (Banana)' },
     'Fruit Tree': { en: 'Fruit Tree', kn: 'ಹಣ್ಣಿನ ಮರಗಳು', hi: 'फलदार वृक्ष' },
     'Plant': { en: 'Plant', kn: 'ಸಸ್ಯ (Plant)', hi: 'पौधा (Plant)' },
     'All': { en: 'All Plants', kn: 'ಎಲ್ಲಾ ಸಸ್ಯಗಳು', hi: 'सभी पौधे' }
   };
 
   for (const [key, trans] of Object.entries(map)) {
-    if (crop.toLowerCase().includes(key.toLowerCase())) {
+    const keyLow = key.toLowerCase();
+    if (rawLow === keyLow) {
+      return trans[normLang] || trans.en;
+    }
+  }
+  for (const [key, trans] of Object.entries(map)) {
+    const keyLow = key.toLowerCase();
+    const esc = keyLow.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b${esc}\\b`, 'i').test(rawLow)) {
       return trans[normLang] || trans.en;
     }
   }
 
-  return crop;
+  return raw;
 }
 
 /**

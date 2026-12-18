@@ -10,4 +10,18 @@ __pycache__/
 *.py[cod]
 venv/
 .venv/
+external_models/
+*.pth
+*.pt
+*.zip
+*.db
+*.sqlite*
+colab_checkpoints/
+.ipynb_checkpoints/
+plant_disease_system/models/backups/
+plant_disease_system/raw_species_pilot/
+plant_disease_system/prepared_species_pilot/
+plant_disease_system/.cache_256px/
+!plant_disease_system/models/florascan_model.pth
+!plant_disease_system/models/alt_backbone_efficientnet_b0.pth
 
