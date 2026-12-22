@@ -9,6 +9,8 @@ contradictory common/scientific names.
 
 import re
 
+from compatibility_engine import get_species_capabilities
+
 
 # Single authoritative canonical botanical registry.
 # Distinct species (e.g. Apple vs Rose, Tomato vs Potato, Lemon vs Orange) have separate IDs.
@@ -171,7 +173,7 @@ _TAXONOMY_ENTRIES = [
         "family": "Solanaceae",
         "category": "Vegetable Crop",
         "supported_host": None,
-        "aliases": ("brinjal", "eggplant", "aubergine", "solanum melongena"),
+        "aliases": ("brinjal", "brinjal / eggplant", "eggplant", "aubergine", "solanum melongena"),
     },
     {
         "species_id": "cabbage",
@@ -405,9 +407,9 @@ _TAXONOMY_ENTRIES = [
     },
     {"species_id": "bean", "common_name": "Bean", "scientific_name": "Phaseolus vulgaris", "genus": "Phaseolus", "family": "Fabaceae", "category": "Vegetable Crop", "supported_host": None, "aliases": ("bean", "common bean", "phaseolus vulgaris")},
     {"species_id": "blueberry", "common_name": "Blueberry", "scientific_name": "Vaccinium spp.", "genus": "Vaccinium", "family": "Ericaceae", "category": "Fruit Crop", "supported_host": None, "aliases": ("blueberry", "vaccinium")},
-    {"species_id": "broccoli", "common_name": "Broccoli", "scientific_name": "Brassica oleracea var. italica", "genus": "Brassica", "family": "Brassicaceae", "category": "Vegetable Crop", "supported_host": None, "aliases": ("broccoli",)},
+    {"species_id": "broccoli", "common_name": "Broccoli", "scientific_name": "Brassica oleracea var. italica", "genus": "Brassica", "family": "Brassicaceae", "category": "Vegetable Crop", "supported_host": None, "aliases": ("broccoli", "brassica oleracea var. italica")},
     {"species_id": "carrot", "common_name": "Carrot", "scientific_name": "Daucus carota", "genus": "Daucus", "family": "Apiaceae", "category": "Vegetable Crop", "supported_host": None, "aliases": ("carrot", "daucus carota")},
-    {"species_id": "cauliflower", "common_name": "Cauliflower", "scientific_name": "Brassica oleracea var. botrytis", "genus": "Brassica", "family": "Brassicaceae", "category": "Vegetable Crop", "supported_host": None, "aliases": ("cauliflower",)},
+    {"species_id": "cauliflower", "common_name": "Cauliflower", "scientific_name": "Brassica oleracea var. botrytis", "genus": "Brassica", "family": "Brassicaceae", "category": "Vegetable Crop", "supported_host": None, "aliases": ("cauliflower", "brassica oleracea var. botrytis")},
     {"species_id": "celery", "common_name": "Celery", "scientific_name": "Apium graveolens", "genus": "Apium", "family": "Apiaceae", "category": "Vegetable Crop", "supported_host": None, "aliases": ("celery", "apium graveolens")},
     {"species_id": "coffee", "common_name": "Coffee", "scientific_name": "Coffea arabica", "genus": "Coffea", "family": "Rubiaceae", "category": "Field Crop", "supported_host": None, "aliases": ("coffee", "coffea arabica")},
     {"species_id": "garlic", "common_name": "Garlic", "scientific_name": "Allium sativum", "genus": "Allium", "family": "Amaryllidaceae", "category": "Vegetable Crop", "supported_host": None, "aliases": ("garlic", "allium sativum")},
@@ -427,7 +429,7 @@ _ALIAS_INDEX = sorted(
     [
         (alias.lower(), entry)
         for entry in _TAXONOMY_ENTRIES
-        for alias in entry["aliases"]
+        for alias in dict.fromkeys((*entry["aliases"], entry["scientific_name"]))
     ],
     key=lambda kv: len(kv[0]),
     reverse=True,
@@ -441,6 +443,60 @@ _UNKNOWN_LABELS = {
 }
 _SPLITTER_RE = re.compile(r"\s*(?:/|\||;|,|\bor\b|\band\b|\bvs\.?)\s*", re.IGNORECASE)
 _QUALIFIER_WORDS = {"related", "family", "crop", "species", "specimen", "hybrid", "variety", "cultivar", "group", "type", "spp"}
+_PROSE_OR_SYMPTOM_WORDS = {
+    "leaf", "leaves", "foliage", "blade", "lamina", "margin", "margins", "vein", "veins",
+    "venation", "serrated", "lobed", "elliptical", "oval", "surface", "spot", "spots",
+    "lesion", "lesions", "blight", "mildew", "rust", "rot", "scab", "curl", "mosaic",
+    "chlorosis", "chlorotic", "necrosis", "necrotic", "yellow", "yellowed", "yellowing",
+    "brown", "browning", "black", "white", "green", "dark", "pale", "fungal", "bacterial",
+    "viral", "nutrient", "deficiency", "stress", "damage", "injury", "pest", "insect",
+    "infected", "diseased", "healthy", "symptom", "symptoms", "appears", "appear",
+    "looks", "look", "seems", "seem", "shows", "show", "showing", "having", "with",
+    "without", "across", "along", "around", "between", "under", "possibly", "probably",
+    "likely", "maybe", "perhaps", "unclear", "unable", "cannot", "could", "would",
+    "should", "might", "because", "due", "this", "that", "these", "those", "the", "a", "an",
+    "is", "are", "was", "were", "be", "being", "been", "not", "for", "from", "into",
+    "specimen", "image", "photo", "background", "focus", "blur", "blurry", "obscured",
+    "unconfirmed", "unknown", "uncertain",
+}
+
+
+def is_plausible_species_label(text: str) -> bool:
+    """Rejects descriptive prose/symptom clauses while permitting concise botanical or common plant names."""
+    if not text:
+        return False
+    raw = str(text).strip()
+    if raw.lower() in _UNKNOWN_LABELS:
+        return False
+    if lookup_canonical_entry(raw) is not None:
+        return True
+    if any(ch in raw for ch in (".", "?", "!", ":", "=")) or re.search(r"\d", raw):
+        return False
+    words = re.findall(r"[a-z]+", raw.lower())
+    if not words or len(words) > 4:
+        return False
+    if any(w in _PROSE_OR_SYMPTOM_WORDS for w in words):
+        return False
+    return True
+
+
+def extract_catalogued_species(text: str) -> list:
+    """Extracts verified canonical taxonomy profiles mentioned in free-form descriptive text."""
+    if not text:
+        return []
+    clean = re.sub(r"[^a-z0-9.\s-]+", " ", str(text).lower())
+    clean = re.sub(r"\s+", " ", clean).strip()
+    if not clean:
+        return []
+    found = []
+    seen_ids = set()
+    for alias, entry in _ALIAS_INDEX:
+        if entry["species_id"] in seen_ids:
+            continue
+        if re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", clean):
+            seen_ids.add(entry["species_id"])
+            found.append(_to_public_profile(entry))
+    return found
 
 
 def _to_public_profile(entry: dict) -> dict:
@@ -499,6 +555,7 @@ def parse_candidate_species(raw_name: str, scientific_name: str = None) -> tuple
             p for p in parts
             if p.lower() not in _UNKNOWN_LABELS
             and not any(q in p.lower().split() for q in _QUALIFIER_WORDS if len(p.split()) >= 2)
+            and is_plausible_species_label(p)
         ]
         for part in parts:
             entry = lookup_canonical_entry(part)
@@ -506,7 +563,7 @@ def parse_candidate_species(raw_name: str, scientific_name: str = None) -> tuple
                 seen_ids.add(entry["species_id"])
                 candidates.append(_to_public_profile(entry))
 
-        # Catch two uncatalogued competing names separated by '/' or 'or'
+        # Catch two uncatalogued competing concise names separated by '/' or 'or' (never prose clauses)
         if len(candidates) == 0 and len(meaningful_parts) >= 2:
             raw_cands = [
                 {
@@ -548,6 +605,8 @@ def validate_canonical_identity(
         return False, f"Ambiguous multi-species label ({names}); species must not be merged."
 
     c_str = str(common_name or "").strip()
+    if len(cands) == 1 and "/" in c_str:
+        c_str = cands[0]["common_name"]
     if c_str.lower() in _UNKNOWN_LABELS or "/" in c_str or "(unconfirmed)" in c_str.lower():
         return False, "Plant species name is unconfirmed or merged."
 
@@ -607,6 +666,8 @@ def validate_canonical_identity(
 def _candidate_entry_from_signal(source: str, name: str, confidence=None, uncertainty: str = None) -> dict:
     """Formats a single model prediction candidate with its own consistent taxonomy."""
     entry = lookup_canonical_entry(name)
+    if entry is None and not is_plausible_species_label(name):
+        return None
     prof = _to_public_profile(entry) if entry else {
         "species_id": re.sub(r"[^a-z0-9]+", "_", str(name or "").lower()).strip("_") or "unknown",
         "common_name": str(name or "Unknown").strip(),
@@ -629,6 +690,8 @@ def _build_alternatives(cnn_host, cnn_conf, vision, v2_sp, v2_conf, extra_vision
     seen = set()
 
     def _add(item):
+        if not item:
+            return
         key = (item.get("source"), item.get("species_id"), item.get("common_name"))
         if key not in seen and item.get("common_name") not in (None, "", "Background", "Unknown", "Unknown Plant", "N/A"):
             seen.add(key)
@@ -636,6 +699,8 @@ def _build_alternatives(cnn_host, cnn_conf, vision, v2_sp, v2_conf, extra_vision
 
     if extra_vision_cands:
         for cand in extra_vision_cands:
+            if not is_plausible_species_label(cand.get("common_name")):
+                continue
             _add({
                 "source": "Gemini Vision",
                 **cand,
@@ -696,6 +761,7 @@ def _make_resolution_result(
     species_status = sp_status_map.get(status, "UNCERTAIN")
 
     fd = fusion_details or {}
+    caps = get_species_capabilities(resolved_name) if resolved_name else None
     return {
         "status": status,
         "identification_status": status,
@@ -703,6 +769,7 @@ def _make_resolution_result(
         "resolved_species": resolved_name,
         "resolved_species_profile": resolved_profile,
         "canonical_species": resolved_profile,
+        "capabilities": caps,
         "alternative_predictions": list(alternative_predictions or []),
         "species_candidates": fd.get("species_candidates") or list(alternative_predictions or []),
         "model_evidence": fd.get("model_evidence") or {
@@ -721,6 +788,56 @@ def _make_resolution_result(
         "reason": reason,
         "disease_analysis_allowed": disease_analysis_allowed,
     }
+
+
+def _resolve_single_canonical_entry(name: str):
+    e = lookup_canonical_entry(name)
+    if e is not None:
+        return e
+    cands, is_multi = parse_candidate_species(name)
+    if not is_multi and len(cands) == 1:
+        return lookup_canonical_entry(cands[0]["common_name"]) or cands[0]
+    return None
+
+
+def _alt_probe_in_dist(v2_probe: dict) -> bool:
+    if not (v2_probe and v2_probe.get("is_alt_backbone")):
+        return False
+    if v2_probe.get("is_ood"):
+        return False
+    if v2_probe.get("species") in (None, "Background"):
+        return False
+    cos = float(v2_probe.get("cosine_similarity") or 0.0)
+    thr = float(v2_probe.get("ood_threshold") or 0.0)
+    return cos >= thr
+
+
+def _alt_species_canonical_set(v2_probe: dict, key: str) -> set:
+    out = set()
+    for raw in (v2_probe or {}).get(key) or []:
+        e = _resolve_single_canonical_entry(str(raw))
+        out.add(e["common_name"] if e else str(raw).strip())
+    return out
+
+
+def _alt_has_disease_labels(name: str, v2_probe: dict) -> bool:
+    if not (v2_probe and v2_probe.get("is_alt_backbone")):
+        return False
+    if not v2_probe.get("disease_species"):
+        return bool(v2_probe.get("has_trained_diseases", False))
+    e = _resolve_single_canonical_entry(name)
+    canon = e["common_name"] if e else str(name or "").strip()
+    return canon in _alt_species_canonical_set(v2_probe, "disease_species")
+
+
+def _alt_is_trained_species(name: str, v2_probe: dict) -> bool:
+    if not (v2_probe and v2_probe.get("is_alt_backbone")):
+        return False
+    if not v2_probe.get("trained_species"):
+        return False
+    e = _resolve_single_canonical_entry(name)
+    canon = e["common_name"] if e else str(name or "").strip()
+    return canon in _alt_species_canonical_set(v2_probe, "trained_species")
 
 
 def _compute_multimodel_fusion(
@@ -745,7 +862,14 @@ def _compute_multimodel_fusion(
     v2_sp_list = list((v2_probe or {}).get("top_species") or [])
     if not v2_sp_list and v2_probe and v2_probe.get("species"):
         v2_sp_list = [{"species": v2_probe["species"], "confidence": v2_probe.get("species_confidence", 0.0)}]
-    v2_probs_map = {str(item["species"]): float(item["confidence"]) for item in v2_sp_list if item.get("species") not in (None, "Background")}
+    v2_probs_map = {}
+    for item in v2_sp_list:
+        raw_sp = item.get("species")
+        if raw_sp in (None, "Background"):
+            continue
+        e_v2 = _resolve_single_canonical_entry(str(raw_sp))
+        norm_sp = e_v2["common_name"] if e_v2 else str(raw_sp).strip()
+        v2_probs_map[norm_sp] = max(v2_probs_map.get(norm_sp, 0.0), float(item["confidence"]))
 
     v2_dis_list = list((v2_probe or {}).get("top_diseases") or [])
     if not v2_dis_list and v2_probe and v2_probe.get("disease_raw"):
@@ -754,17 +878,21 @@ def _compute_multimodel_fusion(
     v2_cos = float((v2_probe or {}).get("cosine_similarity") or 0.0)
     v2_thr = float((v2_probe or {}).get("ood_threshold") or 0.458)
     v2_in_dist = bool(v2_probe and v2_cos >= v2_thr)
+    is_alt = bool(v2_probe and v2_probe.get("is_alt_backbone"))
+    alt_in_dist = _alt_probe_in_dist(v2_probe)
 
     vis_cands = []
     if vision is not None:
         v_primary = str(vision.get("plant_common_name") or "").strip()
         if v_primary.lower() not in _UNKNOWN_LABELS and not vision.get("is_multi_candidate_conflict"):
             e = lookup_canonical_entry(v_primary)
-            cname = e["common_name"] if e else v_primary
-            vis_cands.append((cname, vision.get("identification_uncertainty", "moderate"), False))
+            if e or is_plausible_species_label(v_primary):
+                cname = e["common_name"] if e else v_primary
+                vis_cands.append((cname, vision.get("identification_uncertainty", "moderate"), False))
         for sc in (vision.get("suspected_candidates") or []):
-            if sc.get("common_name") and not any(x[0] == sc["common_name"] for x in vis_cands):
-                vis_cands.append((sc["common_name"], "high", True))
+            sc_name = sc.get("common_name")
+            if sc_name and is_plausible_species_label(sc_name) and not any(x[0] == sc_name for x in vis_cands):
+                vis_cands.append((sc_name, "high", True))
     vis_primary_name = vis_cands[0][0] if vis_cands else None
 
     # Identify studio-only v1 Rose shortcut: v1 predicts Rose on real-world image, while neither v2 Top-3 nor Vision sees Rose
@@ -780,7 +908,7 @@ def _compute_multimodel_fusion(
     for s in ([matched_host] + [x[0] for x in vis_cands] + list(v2_probs_map.keys())[:4] + [h["host"] for h in (top_hosts or [])[:2]]):
         if not s or s in ("Background", "Uncertain", "No Plant", "Uncertain Plant"):
             continue
-        e = lookup_canonical_entry(s)
+        e = _resolve_single_canonical_entry(s)
         canon = e["common_name"] if e else s
         if canon not in candidate_names:
             candidate_names.append(canon)
@@ -797,14 +925,23 @@ def _compute_multimodel_fusion(
         v2_p = float(v2_probs_map.get(sp, 0.0))
         vis_match = next((x for x in vis_cands if x[0] == sp), None)
 
-        w_v2 = (0.48 * v2_p) if v2_in_dist else (0.28 * v2_p)
-        if sp in v2_top3_names and v2_p >= 0.12:
-            w_v2 += 0.06
-
-        if sp == "Rose" and v1_rose_uncorroborated:
-            w_v1 = 0.10 * v1_p
+        if is_alt and alt_in_dist:
+            w_v2 = 0.78 * v2_p
+            if sp in v2_top3_names and v2_p >= 0.12:
+                w_v2 += 0.08
+            if sp == "Rose" and v1_rose_uncorroborated:
+                w_v1 = 0.03 * v1_p
+            else:
+                w_v1 = 0.07 * v1_p
         else:
-            w_v1 = 0.36 * v1_p
+            w_v2 = (0.48 * v2_p) if v2_in_dist else (0.28 * v2_p)
+            if sp in v2_top3_names and v2_p >= 0.12:
+                w_v2 += 0.06
+
+            if sp == "Rose" and v1_rose_uncorroborated:
+                w_v1 = 0.10 * v1_p
+            else:
+                w_v1 = 0.36 * v1_p
 
         if vis_match:
             unc_lvl, is_susp = vis_match[1], vis_match[2]
@@ -975,7 +1112,7 @@ def resolve_species(
                 "uncertain", None, cnn_block, v2_block, gemini_block,
                 False,
                 f"Multiple competing species candidates returned ({cand_names}); manual verification required instead of merging.",
-                False, alts, requires_manual_verification=True,
+                False, alts, requires_manual_verification=True, fusion_details=fusion_meta,
             )
 
         v_unknown = (
@@ -985,6 +1122,39 @@ def resolve_species(
             or v_name.lower() in _UNKNOWN_LABELS
         )
         if v_unknown:
+            # When Gemini names a valid single species-only crop (e.g. Neem, Hibiscus, Guava)
+            # with high uncertainty (detached hand-held leaf), preserve it as 'unsupported' unless
+            # multi-domain v1.2 CNN strongly contradicts on another species (v1 6-crop guesses are ignored).
+            if (
+                vision.get("plant_detected") == "yes"
+                and vision.get("image_content_type") not in ("multiple_plants", "uncertain")
+                and v_name.lower() not in _UNKNOWN_LABELS
+            ):
+                v_check_u = v_cands[0]["common_name"] if len(v_cands) == 1 else v_name
+                tax_u, prof_u = validate_canonical_identity(
+                    common_name=v_check_u,
+                    scientific_name=v_sci,
+                    genus=vision.get("plant_genus"),
+                    family=vision.get("plant_family"),
+                    category=vision.get("plant_category"),
+                )
+                if tax_u and isinstance(prof_u, dict):
+                    u_caps = get_species_capabilities(prof_u["common_name"])
+                    v2_c_entry = _resolve_single_canonical_entry(v2_sp) if v2_sp else None
+                    v2_c_name = v2_c_entry["common_name"] if v2_c_entry else v2_sp
+                    v2_strong_conflict = bool(
+                        v2_reliable
+                        and v2_c_name != prof_u["common_name"]
+                        and (v2_conf or 0.0) >= 0.65
+                    )
+                    if not u_caps.get("disease_identification") and not v2_strong_conflict:
+                        return _make_resolution_result(
+                            "unsupported", prof_u, cnn_block, v2_block, gemini_block,
+                            bool(v2_reliable and v2_c_name == prof_u["common_name"]),
+                            f"Visual inspection indicated {prof_u['common_name']} (high uncertainty, detached leaf); species supports botanical identification only.",
+                            False, _build_alternatives(cnn_host, cnn_conf, vision, v2_sp, v2_conf),
+                            requires_manual_verification=True, fusion_details=fusion_meta,
+                        )
             cands_fused = fusion["species_candidates"]
             if (
                 vision.get("plant_detected") == "yes"
@@ -996,7 +1166,15 @@ def resolve_species(
                 top2_score = cands_fused[1]["fused_score"] if len(cands_fused) > 1 else 0.0
                 margin = round(top1["fused_score"] - top2_score, 4)
                 comp_ok = (top1["compatibility"]["compatibility_score"] >= 0.55) if top1.get("compatibility") else False
-                if (
+                entry_f = lookup_canonical_entry(top1["common_name"])
+                f_caps = get_species_capabilities(entry_f["common_name"] if entry_f else top1["common_name"])
+                sp_only_rescue = (
+                    not f_caps.get("disease_identification")
+                    and v2_reliable
+                    and top1["v2_prob"] >= 0.36
+                    and margin >= 0.12
+                )
+                if sp_only_rescue or (
                     top1["fused_score"] >= 0.44
                     and margin >= 0.08
                     and (top1["v2_prob"] >= 0.12 or (top1["vision_supported"] and comp_ok))
@@ -1006,8 +1184,10 @@ def resolve_species(
                     if ok_f:
                         entry_f = lookup_canonical_entry(f_prof["common_name"])
                         sup_host = entry_f.get("supported_host") if entry_f else None
+                        f_caps = get_species_capabilities(f_prof["common_name"])
+                        dis_ok = bool(sup_host or f_caps.get("disease_identification"))
                         return _make_resolution_result(
-                            "probable" if sup_host else "unsupported",
+                            "probable" if dis_ok else "unsupported",
                             f_prof, cnn_block, v2_block, gemini_block,
                             False,
                             (
@@ -1015,7 +1195,7 @@ def resolve_species(
                                 f"(fused={top1['fused_score']:.2f}, v2={top1['v2_prob']*100:.1f}%, compat={top1['compatibility']['compatibility_score']:.2f}) "
                                 f"despite visual uncertainty."
                             ),
-                            bool(sup_host and vision.get("image_content_type") == "leaf"),
+                            bool(dis_ok and vision.get("image_content_type") == "leaf"),
                             _build_alternatives(cnn_host, cnn_conf, vision, v2_sp, v2_conf),
                             requires_manual_verification=True,
                             fusion_details=fusion_meta,
@@ -1041,19 +1221,64 @@ def resolve_species(
             return _make_resolution_result(
                 "uncertain", None, cnn_block, v2_block, gemini_block,
                 False, v_prof_or_err,
-                False, alts, requires_manual_verification=True,
+                False, alts, requires_manual_verification=True, fusion_details=fusion_meta,
             )
         vision_profile = v_prof_or_err
 
         # Preserve specific Citrus species (e.g. Lemon/Orange) unless only generic Citrus was given;
         # matched_host maps supported hosts to the 6 disease classifier buckets without collapsing distinct identities.
         if not matched_host:
-            alts = _build_alternatives(cnn_host, cnn_conf, vision, v2_sp, v2_conf)
+            v_caps = get_species_capabilities(vision_profile["common_name"])
+            if not v_caps.get("disease_identification"):
+                alts = _build_alternatives(cnn_host, cnn_conf, vision, v2_sp, v2_conf)
+                return _make_resolution_result(
+                    "unsupported", vision_profile, cnn_block, v2_block, gemini_block,
+                    cnn_host in ("Background", vision_profile["common_name"]),
+                    f"{vision_profile['common_name']} is outside the trained disease-classification species catalog.",
+                    False, alts, requires_manual_verification=False,
+                )
+
+            if not vision.get("suitable_for_disease_diagnosis"):
+                st_nonleaf = "verified" if vision.get("identification_uncertainty") == "low" else "probable"
+                return _make_resolution_result(
+                    st_nonleaf, vision_profile, cnn_block, v2_block, gemini_block,
+                    bool(v2_reliable and (_resolve_single_canonical_entry(v2_sp) or {}).get("common_name") == vision_profile["common_name"]),
+                    "Plant species identified from non-leaf organ; close-up leaf photo required for disease analysis.",
+                    False, _build_alternatives(cnn_host, cnn_conf, vision, v2_sp, v2_conf),
+                    requires_manual_verification=False,
+                )
+
+            v2_canon_entry = _resolve_single_canonical_entry(v2_sp) if v2_sp else None
+            v2_canon = v2_canon_entry["common_name"] if v2_canon_entry else v2_sp
+            if v2_reliable and v2_canon == vision_profile["common_name"] and (v2_conf or 0.0) >= 0.30:
+                st_v11 = "verified" if (v2_conf or 0.0) >= 0.65 else "probable"
+                return _make_resolution_result(
+                    st_v11, vision_profile, cnn_block, v2_block, gemini_block,
+                    True,
+                    f"Gemini Vision and FloraScan EfficientNet-B0 v1.2 agree on {vision_profile['common_name']}.",
+                    True, [], requires_manual_verification=False, fusion_details=fusion_meta,
+                )
+
+            if (
+                v2_reliable
+                and v2_canon != vision_profile["common_name"]
+                and (v2_conf or 0.0) >= 0.65
+                and vision.get("identification_uncertainty") != "low"
+            ):
+                alts = _build_alternatives(cnn_host, cnn_conf, vision, v2_sp, v2_conf)
+                return _make_resolution_result(
+                    "uncertain", None, cnn_block, v2_block, gemini_block,
+                    False,
+                    f"Unresolved species disagreement: Gemini Vision suggested {vision_profile['common_name']}, whereas EfficientNet-B0 predicted {v2_sp} ({(v2_conf or 0)*100:.1f}%).",
+                    False, alts, requires_manual_verification=True, fusion_details=fusion_meta,
+                )
+
             return _make_resolution_result(
-                "unsupported", vision_profile, cnn_block, v2_block, gemini_block,
-                cnn_host in ("Background", vision_profile["common_name"]),
-                f"{vision_profile['common_name']} is outside the 6-crop validated offline disease classifier.",
-                False, alts, requires_manual_verification=False,
+                "probable", vision_profile, cnn_block, v2_block, gemini_block,
+                bool(v2_canon == vision_profile["common_name"]),
+                f"Identified {vision_profile['common_name']} via visual analysis; disease routing enabled on the 37-species EfficientNet-B0 disease head.",
+                True, _build_alternatives(cnn_host, cnn_conf, vision, v2_sp, v2_conf),
+                requires_manual_verification=False, fusion_details=fusion_meta,
             )
 
         host_entry = lookup_canonical_entry(matched_host)
@@ -1135,31 +1360,65 @@ def resolve_species(
         )
 
     # CASE C: Vision unavailable — offline validation only
+    v2_top_list = (v2_probe or {}).get("top_species") or []
+    v2_margin = (
+        float(v2_top_list[0].get("confidence") or 0.0) - float(v2_top_list[1].get("confidence") or 0.0)
+        if len(v2_top_list) >= 2
+        else float(v2_conf or 0.0)
+    )
+    sp_caps_off = get_species_capabilities(v2_sp) if (v2_sp and v2_sp != "Background") else {}
+    v2_has_dis = bool(sp_caps_off.get("disease_identification"))
+    v2_margin_ok = (v2_margin >= 0.14) if (v2_sp == "Cherry" or not v2_has_dis) else (v2_margin >= 0.06 or (v2_conf or 0.0) >= 0.55)
+    v2_sp_only_ok = bool(
+        not v2_has_dis
+        and (((v2_conf or 0.0) >= 0.40 and v2_margin >= 0.14) or ((v2_conf or 0.0) >= 0.34 and v2_margin >= 0.20))
+    )
     v2_strong_unseen = bool(
         v2_reliable
         and v2_probe
         and not v2_probe.get("is_v1_disease_host")
-        and ((v2_conf or 0.0) >= 0.65 or ((v2_conf or 0.0) >= 0.55 and cnn_conf < 0.85))
+        and v2_margin_ok
+        and (v2_sp_only_ok or (v2_conf or 0.0) >= 0.55 or ((v2_conf or 0.0) >= 0.42 and cnn_conf < 0.85))
     )
     if v2_strong_unseen:
         ok, prof = validate_canonical_identity(v2_sp)
         if ok:
+            if v2_has_dis:
+                st_off = "verified" if ((v2_conf or 0.0) >= 0.72 and v2_margin >= 0.14) else "probable"
+                return _make_resolution_result(
+                    st_off, prof, cnn_block, v2_block, None,
+                    True,
+                    f"FloraScan EfficientNet-B0 v1.2 identified {prof['common_name']} ({(v2_conf or 0)*100:.1f}%, cos={v2_cos:.2f}) with trained disease support.",
+                    True, _build_alternatives(cnn_host, cnn_conf, None, v2_sp, v2_conf),
+                    requires_manual_verification=False, fusion_details=fusion_meta,
+                )
             return _make_resolution_result(
                 "unsupported", prof, cnn_block, v2_block, None,
                 False,
-                f"FloraScan-v2 identified {prof['common_name']} ({(v2_conf or 0)*100:.1f}%), outside the v1 6-crop disease classifier.",
+                f"FloraScan identified {prof['common_name']} ({(v2_conf or 0)*100:.1f}%), which supports species identification only without trained disease labels.",
                 False, _build_alternatives(cnn_host, cnn_conf, None, v2_sp, v2_conf),
-                requires_manual_verification=False,
+                requires_manual_verification=False, fusion_details=fusion_meta,
+            )
+
+    if v2_reliable and (v2_probe or {}).get("is_v1_disease_host") and (v2_conf or 0.0) >= 0.55 and v2_sp != cnn_host and v2_margin >= 0.10:
+        ok, prof = validate_canonical_identity(v2_sp)
+        if ok:
+            return _make_resolution_result(
+                "probable", prof, cnn_block, v2_block, None,
+                False,
+                f"Multi-domain EfficientNet-B0 v1.2 identified {prof['common_name']} ({(v2_conf or 0)*100:.1f}%, cos={v2_cos:.2f}), resolving studio-biased v1 guess ({cnn_host}).",
+                True, _build_alternatives(cnn_host, cnn_conf, None, v2_sp, v2_conf),
+                requires_manual_verification=False, fusion_details=fusion_meta,
             )
 
     if cnn_host != "Background" and cnn_conf >= 0.75:
-        if v2_reliable and v2_sp != cnn_host and (v2_conf or 0.0) >= 0.65:
+        if v2_reliable and v2_sp != cnn_host and ((v2_conf or 0.0) >= 0.45 or (v2_probe or {}).get("is_alt_backbone")):
             return _make_resolution_result(
                 "uncertain", None, cnn_block, v2_block, None,
                 False,
                 f"Offline models disagree ({cnn_host} {cnn_conf*100:.1f}% vs v2 {v2_sp} {(v2_conf or 0)*100:.1f}%) and Gemini Vision is unavailable.",
                 False, _build_alternatives(cnn_host, cnn_conf, None, v2_sp, v2_conf),
-                requires_manual_verification=True,
+                requires_manual_verification=True, fusion_details=fusion_meta,
             )
         ok, prof = validate_canonical_identity(cnn_host)
         if ok:

@@ -25,12 +25,156 @@ MULTI_HOST_PATHOLOGY = {
     "citrus greening": {"hosts": {"Citrus", "Orange", "Lemon", "Lime"}, "pathogen": "Candidatus Liberibacter asiaticus", "category": "Bacterial", "patterns": set()},
     "powdery mildew": {"hosts": {"Rose", "Apple", "Cucumber", "Squash", "Zucchini", "Grape", "Tomato", "Mango"}, "pathogen": "Erysiphales", "category": "Fungal", "patterns": set()},
     "downy mildew": {"hosts": {"Cucumber", "Grape", "Sweet Basil", "Broccoli", "Lettuce"}, "pathogen": "Peronosporaceae", "category": "Oomycete", "patterns": {"angular_vein_restricted"}},
+    "cercospora": {"hosts": {"Brinjal / Eggplant", "Celery", "Pepper", "Bean", "Soybean"}, "pathogen": "Cercospora spp.", "category": "Fungal", "patterns": {"circular_necrotic"}},
+    "alternaria": {"hosts": {"Cabbage", "Cauliflower", "Broccoli", "Tomato", "Potato", "Carrot"}, "pathogen": "Alternaria spp.", "category": "Fungal", "patterns": {"concentric_rings", "circular_necrotic"}},
     "anthracnose": {"hosts": {"Mango", "Bean", "Celery", "Strawberry", "Pepper", "Cucumber"}, "pathogen": "Colletotrichum spp.", "category": "Fungal", "patterns": {"circular_necrotic", "diffuse_rot"}},
-    "leaf blight": {"hosts": {"Maize", "Rice", "Tomato", "Potato", "Onion"}, "pathogen": "Exserohilum / Alternaria / Magnaporthe", "category": "Fungal", "patterns": {"diffuse_rot", "concentric_rings"}},
-    "leaf spot": {"hosts": {"Tomato", "Potato", "Pepper", "Apple", "Rose", "Cherry", "Strawberry", "Mango", "Neem", "Banana", "Bean", "Beet"}, "pathogen": "Cercospora / Alternaria / Septoria", "category": "Fungal", "patterns": {"circular_necrotic", "angular_vein_restricted"}},
-    "rust": {"hosts": {"Apple", "Bean", "Blueberry", "Garlic", "Maize", "Soybean", "Rose"}, "pathogen": "Pucciniales", "category": "Fungal", "patterns": {"circular_necrotic"}},
+    "bacterial canker": {"hosts": {"Mango", "Tomato", "Citrus"}, "pathogen": "Xanthomonas / Clavibacter spp.", "category": "Bacterial", "patterns": {"angular_vein_restricted", "circular_necrotic"}},
+    "dieback": {"hosts": {"Mango", "Guava", "Citrus"}, "pathogen": "Lasiodiplodia / Colletotrichum spp.", "category": "Fungal", "patterns": {"diffuse_rot"}},
+    "sooty mould": {"hosts": {"Mango", "Citrus", "Hibiscus", "Guava"}, "pathogen": "Capnodium / Meliola spp.", "category": "Fungal (Superficial)", "patterns": {"diffuse_rot"}},
+    "leaf blight": {"hosts": {"Maize", "Rice", "Tomato", "Potato", "Garlic", "Onion"}, "pathogen": "Exserohilum / Alternaria / Magnaporthe", "category": "Fungal", "patterns": {"diffuse_rot", "concentric_rings"}},
+    "leaf spot": {"hosts": {"Tomato", "Potato", "Pepper", "Apple", "Rose", "Cherry", "Strawberry", "Mango", "Neem", "Banana", "Bean", "Beet", "Brinjal / Eggplant", "Ginger", "Grape"}, "pathogen": "Cercospora / Alternaria / Septoria", "category": "Fungal", "patterns": {"circular_necrotic", "angular_vein_restricted"}},
+    "rust": {"hosts": {"Apple", "Bean", "Blueberry", "Coffee", "Garlic", "Maize", "Soybean", "Rose"}, "pathogen": "Pucciniales / Hemileia", "category": "Fungal", "patterns": {"circular_necrotic"}},
+    "sheath blight": {"hosts": {"Rice", "Ginger", "Maize"}, "pathogen": "Rhizoctonia solani", "category": "Fungal", "patterns": {"diffuse_rot"}},
     "healthy": {"hosts": None, "pathogen": None, "category": "Healthy", "patterns": {"none"}},
 }
+
+
+_CAPABILITY_CACHE = None
+
+
+def _active_mapping_path() -> str:
+    import json, os
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    cfg_path = os.path.join(base_dir, "leafvision_config.json")
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        arch = cfg.get("default_backbone", "efficientnet_b0")
+        b_cfg = (cfg.get("available_backbones") or {}).get(arch, {})
+        rel = b_cfg.get("class_mapping_path") or cfg.get("class_mapping_path") or "leafvision_class_mapping.json"
+        cand = rel if os.path.isabs(rel) else os.path.join(base_dir, rel)
+        if os.path.isfile(cand):
+            return cand
+    except Exception:
+        pass
+    return os.path.join(base_dir, "leafvision_class_mapping.json")
+
+
+def build_capability_registry(species_names: list = None, disease_names: list = None, scientific_names: dict = None, pest_classes=None) -> dict:
+    """
+    Single unified capability registry built dynamically from the verified checkpoint class
+    mapping and diseases.json. Maintains independent support flags without letting legacy
+    6-crop v1 limits suppress trained v1.1 species or diseases.
+    """
+    import json, os
+    global _CAPABILITY_CACHE
+    if _CAPABILITY_CACHE is not None and species_names is None and disease_names is None and pest_classes is None:
+        return _CAPABILITY_CACHE
+
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    map_path = _active_mapping_path()
+    if pest_classes is None:
+        pest_classes = set()
+        candidates = [map_path] + [
+            os.path.join(base_dir, name)
+            for name in ("leafvision_class_mapping_v13.json", "leafvision_class_mapping.json")
+        ]
+        for cand in candidates:
+            if not os.path.isfile(cand):
+                continue
+            try:
+                with open(cand, "r", encoding="utf-8") as f:
+                    mp = json.load(f)
+            except Exception:
+                continue
+            if disease_names is not None and list(mp.get("disease_names") or []) != list(disease_names):
+                continue
+            if species_names is not None and list(mp.get("species_names") or []) != list(species_names):
+                continue
+            if species_names is None and disease_names is None and scientific_names is None:
+                species_names = mp.get("species_names", [])
+                disease_names = mp.get("disease_names", [])
+                scientific_names = mp.get("scientific_names", {})
+            pest_classes = set(mp.get("pest_classes", []))
+            break
+    else:
+        pest_classes = set(pest_classes)
+
+    v1_prescription_hosts = {"Apple", "Citrus", "Pepper", "Potato", "Rose", "Tomato"}
+    dis_by_sp = {}
+    pest_by_sp = {}
+    for dn in disease_names or []:
+        if " | " not in dn:
+            continue
+        sp, d_label = [x.strip() for x in dn.split(" | ", 1)]
+        if sp == "Background":
+            continue
+        if dn in pest_classes or any(k in d_label.lower() for k in ("gall midge", "cutting weevil", "pest")):
+            pest_by_sp.setdefault(sp, []).append(d_label)
+        else:
+            dis_by_sp.setdefault(sp, []).append(d_label)
+
+    rx_hosts = set()
+    for k, info in (DISEASE_DB or {}).items():
+        if "___" in k:
+            rx_hosts.add(info.get("host_species") or info.get("crop") or k.split("___", 1)[0])
+
+    reg = {}
+    for sp in species_names or []:
+        if sp == "Background":
+            continue
+        dis_list = sorted(dis_by_sp.get(sp, []))
+        pest_list = sorted(pest_by_sp.get(sp, []))
+        has_dis = len(dis_list) > 0
+        has_pest = len(pest_list) > 0
+        has_healthy = any("healthy" in d.lower() for d in dis_list)
+        has_rx = sp in rx_hosts
+        reg[sp] = {
+            "species": sp,
+            "scientific_name": (scientific_names or {}).get(sp, "Unconfirmed"),
+            "species_identification": True,
+            "disease_identification": has_dis,
+            "pest_identification": has_pest,
+            "condition_classification": bool(has_dis and has_healthy),
+            "healthy_classification": has_healthy,
+            "disease_description": has_dis,
+            "treatment_availability": "full_prescription" if has_rx else ("general_management" if has_dis else "species_only"),
+            "prescription_available": has_rx,
+            "scientific_name_available": bool((scientific_names or {}).get(sp)),
+            "in_v1_prescription_set": sp in v1_prescription_hosts,
+            "trained_diseases": dis_list,
+            "trained_pests": pest_list,
+        }
+    if species_names is None and disease_names is None:
+        _CAPABILITY_CACHE = reg
+    return reg
+
+
+def get_species_capabilities(species_name: str, registry: dict = None) -> dict:
+    """Returns independent capability flags for a species (or an untrained default entry)."""
+    reg = registry if registry is not None else build_capability_registry()
+    if species_name in reg:
+        return reg[species_name]
+    norm = str(species_name or "").strip().lower()
+    for k, v in reg.items():
+        if k.lower() == norm or norm in [p.strip().lower() for p in k.split("/")]:
+            return v
+    return {
+        "species": species_name,
+        "scientific_name": "Unconfirmed",
+        "species_identification": False,
+        "disease_identification": False,
+        "pest_identification": False,
+        "condition_classification": False,
+        "healthy_classification": False,
+        "disease_description": False,
+        "treatment_availability": "unavailable",
+        "prescription_available": False,
+        "scientific_name_available": False,
+        "in_v1_prescription_set": False,
+        "trained_diseases": [],
+        "trained_pests": [],
+    }
 
 
 def build_species_disease_catalog(v2_disease_names: list = None) -> dict:
@@ -76,9 +220,6 @@ def is_disease_compatible_with_species(species_name: str, disease_name: str, cat
     if not sp or not dis_clean:
         return False, "Missing species or disease label.", None
 
-    if "healthy" in dis_low:
-        return True, f"Healthy state applies to {sp}.", {"pathogen": None, "category": "Healthy"}
-
     # Check raw 'Species | Disease' exact ownership if supplied
     if " | " in str(disease_name):
         dis_owner = str(disease_name).split(" | ", 1)[0].strip()
@@ -91,6 +232,9 @@ def is_disease_compatible_with_species(species_name: str, disease_name: str, cat
                     return True, f"Shared host syndrome ({kw}) affects both {dis_owner} and {sp}.", meta
                 return False, f"'{dis_clean}' ({dis_owner}) is incompatible with {sp}.", meta
         return False, f"'{dis_clean}' belongs to {dis_owner}, not {sp}.", None
+
+    if "healthy" in dis_low:
+        return True, f"Healthy state applies to {sp}.", {"pathogen": None, "category": "Healthy"}
 
     if catalog and sp in catalog:
         known_low = {d.lower() for d in catalog[sp]}

@@ -26,6 +26,8 @@ import json
 import logging
 import math
 import re
+import sys
+import threading
 import time
 import uuid
 import base64
@@ -34,12 +36,64 @@ import urllib.request
 from flask import Flask, request, jsonify, render_template, g
 from flask_cors import CORS
 from dotenv import load_dotenv
-import requests
+
+
+class _LazyRequests:
+    """Defers importing requests (~5 MB RSS) until an HTTP call actually runs."""
+
+    def __init__(self):
+        object.__setattr__(self, "_mod", None)
+
+    def _load(self):
+        mod = object.__getattribute__(self, "_mod")
+        if mod is None:
+            import requests as _r
+            object.__setattr__(self, "_mod", _r)
+            mod = _r
+        return mod
+
+    def __getattr__(self, name):
+        return getattr(self._load(), name)
+
+    def __setattr__(self, name, value):
+        setattr(self._load(), name, value)
+
+    def __delattr__(self, name):
+        delattr(self._load(), name)
+
+
+requests = _LazyRequests()
 
 from recommendations import load_disease_database
 from description_engine import build_structured_diagnostic_description, validate_diagnostic_output
 from dosage_engine import get_verified_products, get_product_by_id, calculate_dosage_server
 from species_resolver import validate_canonical_identity
+
+_APP_START_TIME = time.time()
+_warmup_lock = threading.Lock()
+_warmup_thread = None
+
+
+def _get_loaded_predictor():
+    """Returns loaded predictor instance without blocking on PyTorch import."""
+    pred_mod = sys.modules.get("predictor")
+    if pred_mod is None:
+        return None, None
+    return pred_mod, getattr(pred_mod, "_predictor_instance", None)
+
+
+def _trigger_background_warmup():
+    """Warms PyTorch predictor asynchronously so /health?quick=1 never blocks localhost detection."""
+    global _warmup_thread
+    _, inst = _get_loaded_predictor()
+    if inst is not None and inst.is_ready():
+        return
+    with _warmup_lock:
+        if _warmup_thread is not None and _warmup_thread.is_alive():
+            return
+        _warmup_thread = threading.Thread(target=get_predictor, name="PredictorWarmup", daemon=True)
+        _warmup_thread.start()
+
 
 def _get_predictor_module():
     # Lazy import keeps Gunicorn master free of PyTorch/OpenCV (~150MB saved) until worker executes
@@ -642,18 +696,50 @@ def remove_scan_record(scan_id):
 @app.route("/health", methods=["GET"])
 @app.route("/api/health", methods=["GET"])
 def health():
+    if request.args.get("quick") == "1":
+        _trigger_background_warmup()
+        pred_mod, pred = _get_loaded_predictor()
+        ready = bool(pred is not None and pred.is_ready())
+        alt_loaded = bool(pred and getattr(pred, "alt_backbone", None) and getattr(pred.alt_backbone, "model", None) is not None)
+        alt_ver = (getattr(pred.alt_backbone, "meta", None) or {}).get("model_version") if alt_loaded else None
+        v1_ver = pred.metadata.get("model_version", "FloraScan-MobileNetV3-v1.0") if pred else "FloraScan-MobileNetV3-v1.0"
+        return jsonify({
+            "status": "ready" if ready else "initializing",
+            "ready": ready,
+            "model_version": alt_ver or v1_ver,
+            "active_models": {
+                "v1_disease": bool(pred and pred.model is not None),
+                "v2_multitask": bool(pred and getattr(pred, "v2_model", None) is not None),
+                "alt_backbone": alt_loaded,
+            },
+        }), 200
+
     pred_mod = _get_predictor_module()
     pred = pred_mod.get_predictor()
     ready = pred.is_ready()
     alt_loaded = bool(getattr(pred, "alt_backbone", None) and getattr(pred.alt_backbone, "model", None) is not None)
     alt_ver = (getattr(pred.alt_backbone, "meta", None) or {}).get("model_version") if alt_loaded else None
     v1_ver = pred.metadata.get("model_version", "FloraScan-MobileNetV3-v1.0")
+    caps_summary = {}
+    if alt_loaded:
+        from compatibility_engine import build_capability_registry
+        caps_summary = build_capability_registry(
+            species_names=pred.alt_backbone.species_names,
+            disease_names=pred.alt_backbone.disease_names,
+            scientific_names=getattr(pred.alt_backbone, "scientific_names", None),
+        )
+    supported_hosts_list = sorted(caps_summary.keys()) if caps_summary else [h for h in pred_mod.BOTANICAL_HOSTS if h != "Background"]
     return jsonify({
         "status": "ready" if ready else "initializing",
         "device": str(pred.device),
-        "classes_count": len(pred.class_names),
-        "classes": pred.class_names,
-        "supported_hosts": [h for h in pred_mod.BOTANICAL_HOSTS if h != "Background"],
+        "classes_count": len(pred.alt_backbone.disease_names) if alt_loaded else len(pred.class_names),
+        "legacy_classes_count": len(pred.class_names),
+        "classes": pred.alt_backbone.disease_names if alt_loaded else pred.class_names,
+        "supported_hosts": supported_hosts_list,
+        "supported_species_count": len(supported_hosts_list),
+        "supported_disease_classes_count": len(pred.alt_backbone.disease_names) if alt_loaded else len(pred.class_names),
+        "primary_model_ready": alt_loaded,
+        "primary_model_error": getattr(pred, "alt_backbone_error", None),
         "model_version": alt_ver or v1_ver,
         "legacy_model_version": v1_ver,
         "active_models": {
@@ -664,11 +750,105 @@ def health():
     })
 
 
+@app.route("/api/system/health", methods=["GET"])
+def system_health():
+    """Real-time health verification across backend, DB, auth, ML engine, Gemini API, and internet."""
+    deep = request.args.get("deep") == "1"
+    if request.args.get("warm") == "1":
+        _trigger_background_warmup()
+
+    db_status = check_db_connection()
+    _, pred = _get_loaded_predictor()
+    ml_ready = bool(pred is not None and pred.is_ready())
+    alt_loaded = bool(pred and getattr(pred, "alt_backbone", None) and getattr(pred.alt_backbone, "model", None) is not None)
+    alt_ver = (getattr(pred.alt_backbone, "meta", None) or {}).get("model_version") if alt_loaded else None
+    v1_ver = pred.metadata.get("model_version", "FloraScan-MobileNetV3-v1.0") if pred else None
+
+    auth_secret = (os.getenv("AUTH_SECRET_KEY") or "").strip()
+    auth_ok = len(auth_secret) >= 32
+    jwks_configured = bool((os.getenv("JWKS_URL") or "").strip())
+
+    gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    gemini_status = "configured" if gemini_key else "unconfigured"
+    gemini_online = False
+    internet_ok = bool(db_status.get("connected") and db_status.get("provider") == "Neon PostgreSQL")
+
+    if deep:
+        try:
+            net_resp = requests.get("https://clients3.google.com/generate_204", timeout=3)
+            internet_ok = net_resp.status_code in (200, 204)
+        except Exception:
+            internet_ok = False
+
+        if gemini_key:
+            try:
+                g_resp = requests.get(
+                    "https://generativelanguage.googleapis.com/v1beta/models",
+                    headers={"x-goog-api-key": gemini_key},
+                    timeout=4,
+                )
+                if g_resp.status_code == 200:
+                    gemini_status = "online"
+                    gemini_online = True
+                elif g_resp.status_code in (400, 401, 403):
+                    gemini_status = "invalid_key"
+                else:
+                    gemini_status = f"http_{g_resp.status_code}"
+            except Exception:
+                gemini_status = "unreachable"
+    else:
+        gemini_online = bool(gemini_key)
+
+    backend_ok = True
+    all_core_ok = bool(backend_ok and db_status.get("connected") and auth_ok)
+    return jsonify({
+        "status": "online" if all_core_ok else "degraded",
+        "backend": {
+            "online": True,
+            "status": "online",
+            "port": int(os.environ.get("PORT", 5000)),
+            "uptime_sec": round(time.time() - _APP_START_TIME, 1),
+        },
+        "database": db_status,
+        "auth": {
+            "configured": auth_ok,
+            "jwks_configured": jwks_configured,
+            "status": "ready" if auth_ok else "misconfigured",
+        },
+        "ml_engine": {
+            "ready": ml_ready,
+            "status": "ready" if ml_ready else "initializing",
+            "model_version": alt_ver or v1_ver or "initializing",
+        },
+        "gemini_ai": {
+            "configured": bool(gemini_key),
+            "online": gemini_online,
+            "status": gemini_status,
+        },
+        "internet": {
+            "connected": internet_ok,
+            "checked": deep,
+        },
+    }), 200
+
+
 @app.route("/api/crops", methods=["GET"])
 def get_crops():
     pred_mod = _get_predictor_module()
     pred = pred_mod.get_predictor()
     crops = set()
+    alt_loaded = bool(getattr(pred, "alt_backbone", None) and getattr(pred.alt_backbone, "model", None) is not None)
+    caps_registry = {}
+    if alt_loaded:
+        from compatibility_engine import build_capability_registry
+        caps_registry = build_capability_registry(
+            species_names=pred.alt_backbone.species_names,
+            disease_names=pred.alt_backbone.disease_names,
+            scientific_names=getattr(pred.alt_backbone, "scientific_names", None),
+        )
+        for sp in pred.alt_backbone.species_names:
+            if sp != "Background":
+                crops.add(sp)
     for c in pred.class_names:
         if "___" in c:
             host = c.split("___")[0]
@@ -676,7 +856,8 @@ def get_crops():
                 crops.add(host)
     return jsonify({
         "crops": ["All"] + sorted(list(crops)),
-        "host_details": {k: v for k, v in pred_mod.BOTANICAL_HOSTS.items() if k != "Background"}
+        "host_details": {k: v for k, v in pred_mod.BOTANICAL_HOSTS.items() if k != "Background"},
+        "species_capabilities": caps_registry,
     })
 
 
@@ -708,7 +889,8 @@ def model_info():
 def _build_diagnostic_report_markdown(result: dict) -> str:
     """Formats a structured image-specific Phase 10 diagnostic markdown report."""
     crop = result.get("crop") or "Unknown"
-    sci = result.get("scientific_name") or "Unconfirmed"
+    _bh_sci = (result.get("botanical_host") or {}).get("botanical_name")
+    sci = _bh_sci if _bh_sci not in (None, "", "N/A", "Unconfirmed") else (result.get("species_scientific_name") or result.get("scientific_name") or "Unconfirmed")
     host_conf = (result.get("botanical_host") or {}).get("confidence_percent")
     conf = result.get("confidence_percent", result.get("confidence"))
     disease = result.get("disease") or result.get("prediction") or "Not Assessed"
@@ -871,8 +1053,16 @@ def _format_prediction_response(result: dict) -> dict:
         norm_diag_status = "diseased"
 
     sr = result.get("species_resolution") or {}
+    from compatibility_engine import get_species_capabilities
     id_status = result.get("identification_status") or sr.get("identification_status") or sr.get("status")
     resolved_prof = result.get("resolved_species") if isinstance(result.get("resolved_species"), dict) else sr.get("resolved_species_profile")
+    sp_caps = sr.get("capabilities") or (get_species_capabilities(resolved_prof.get("common_name")) if isinstance(resolved_prof, dict) and resolved_prof.get("common_name") else {})
+    result["capabilities"] = sp_caps
+    result["prescription_available"] = bool(result.get("prescription_available", sp_caps.get("prescription_available", False)))
+    if isinstance(sp_caps, dict) and sp_caps.get("disease_identification") is False and st == "unsupported_species":
+        is_supported = False
+    elif isinstance(sp_caps, dict) and sp_caps.get("disease_identification") is True and not result.get("is_ood", False):
+        is_supported = True
     alt_preds = result.get("alternative_predictions") if isinstance(result.get("alternative_predictions"), list) else (sr.get("alternative_predictions") or [])
 
     # Runtime taxonomy consistency guard: reject any mixed/contradictory identity into 'uncertain'
@@ -1130,7 +1320,7 @@ def _format_prediction_response(result: dict) -> dict:
         "name": result["diagnosis"]["disease"] if result.get("diagnosis_performed") else (result.get("disease") or "Requires Verification"),
         "category": dis_cat,
         "confidence": result["diagnosis"]["confidence"],
-        "pathogen": result.get("scientific_name") if result.get("diagnosis_performed") else "Not confirmed",
+        "pathogen": (result.get("pathogen_scientific_name") or result.get("disease_scientific_name") or "Not confirmed") if result.get("diagnosis_performed") else "Not confirmed",
         "symptoms": structured_desc["symptom_analysis"]["symptoms_detected"] or result.get("symptoms") or [],
         "causes": [result.get("causes")] if isinstance(result.get("causes"), str) and result.get("causes") else (result.get("alternative_explanations") or []),
         "environmental_conditions": result.get("environmental_conditions") or "Requires local weather and field inspection.",
@@ -1191,7 +1381,8 @@ def _format_prediction_response(result: dict) -> dict:
     src_list = [s for s in [result.get("source"), "ICAR / KVK Agricultural Extension Practices"] if s]
     result["sources"] = list(dict.fromkeys(src_list))
 
-    # Section 11 unified canonical contract keys (non-breaking additive alignment)
+    # Section 11 + Phase G unified canonical contract keys (non-breaking additive alignment)
+    result["plant_name"] = result["plant"]["name"]
     result["species"] = result["plant"]["name"]
     result["species_scientific_name"] = result["plant"]["scientific_name"]
     result["species_confidence"] = result["plant"]["confidence"]
@@ -1200,6 +1391,7 @@ def _format_prediction_response(result: dict) -> dict:
         else ("UNCERTAIN" if id_status == "uncertain" else ("CONFIRMED" if id_status == "verified" else "PROBABLE"))
     )
     result["species_candidates"] = result.get("species_candidates") or sr.get("species_candidates") or alt_preds
+    result["disease_name"] = result["diagnosis"]["disease"]
     result["disease_status"] = result.get("disease_status") or (
         "INVALID" if st == "non_plant"
         else (
@@ -1208,13 +1400,21 @@ def _format_prediction_response(result: dict) -> dict:
             else ("PROBABLE" if result["diagnosis"]["performed"] else "UNCERTAIN")
         )
     )
+    result["diagnosis_status"] = result["disease_status"]
     result["disease_candidates"] = result.get("disease_candidates") or []
     result["visible_symptoms"] = (
         structured_desc["symptom_analysis"]["symptoms_detected"]
         or result.get("symptoms")
         or ([mode2_vis] if (mode2_vis := (result.get("visual_symptoms") or {}).get("description")) else [])
     )
+    result["lesion_area_pct"] = result.get("affected_area_pct")
+    result["lesion_area_verified"] = bool(area_reliable)
+    if not result.get("treatment"):
+        result["treatment"] = result["report"]["treatment"] if isinstance(result.get("report"), dict) else []
+    if not result.get("prevention"):
+        result["prevention"] = result["report"]["prevention"] if isinstance(result.get("report"), dict) else []
     result["diagnosis_description"] = result["final_description"]["summary"] or result.get("description") or ""
+    result["active_model_version"] = result.get("model_version")
     me = dict(result.get("model_evidence") or sr.get("model_evidence") or {})
     if result.get("morphology"):
         me.setdefault("cv_morphology", result.get("morphology"))
@@ -1236,14 +1436,16 @@ def predict():
     """
     Core Two-Tier Diagnostic Endpoint:
     Expects multipart form-data:
-      - 'file' or 'image': leaf image file
+      - 'file' or 'image' (or 'frames' for multi-frame camera burst): leaf image file(s)
       - 'crop' (optional): crop name
       - 'clarification_answer' (optional): user's answer to clarification prompt
+      - 'capture_mode' (optional): 'upload' | 'live_camera'
     """
-    file = request.files.get("file") or request.files.get("image")
+    extra_frames_raw = [f for f in request.files.getlist("frames") if f and f.filename]
+    file = request.files.get("file") or request.files.get("image") or (extra_frames_raw[0] if extra_frames_raw else None)
     if not file or file.filename == "":
         return jsonify({
-            "error": "No image file provided in request (use form field 'file' or 'image').",
+            "error": "No image file provided in request (use form field 'file', 'image', or 'frames').",
             "status": "error"
         }), 400
 
@@ -1254,6 +1456,8 @@ def predict():
     clarification_answer = request.form.get("clarification_answer") or request.args.get("clarification_answer") or None
     if clarification_answer and clarification_answer.strip().lower() in ["all", "any", "none", ""]:
         clarification_answer = None
+
+    capture_mode = (request.form.get("capture_mode") or request.args.get("capture_mode") or "").strip().lower()
 
     try:
         request_id = (
@@ -1280,6 +1484,18 @@ def predict():
                 "error": "Unsupported or invalid image binary. Please upload a valid JPEG, PNG, or WEBP image.",
             }), 400
 
+        burst_bytes = []
+        burst_names = []
+        for idx_bf, bf in enumerate(extra_frames_raw[:6]):
+            bf_ext = os.path.splitext((bf.filename or "").lower())[1]
+            if bf_ext and bf_ext not in _ALLOWED_EXTENSIONS:
+                continue
+            # If fallback used extra_frames_raw[0] as `file`, reuse already-read img_bytes
+            b_data = img_bytes if (bf is file) else bf.read()
+            if b_data and _is_valid_image_magic(b_data):
+                burst_bytes.append(b_data)
+                burst_names.append(bf.filename or f"camera_frame_{idx_bf}.jpg")
+
         extra_files = request.files.getlist("extra_files")
         extra_organs = request.form.getlist("extra_organs")
         extra_images = []
@@ -1293,21 +1509,34 @@ def predict():
         raw_leaf_id = request.form.get("selected_leaf_id") or request.args.get("selected_leaf_id")
         selected_leaf_id = int(raw_leaf_id) if (raw_leaf_id and str(raw_leaf_id).isdigit()) else None
 
+        use_multiframe = (len(burst_bytes) >= 2) or (capture_mode == "live_camera" and len(burst_bytes) >= 1)
         print(
             f"[FloraScan API] /predict received request_id={request_id} "
-            f"filename={filename!r} size_bytes={len(img_bytes)} extra_views={len(extra_images)} leaf_id={selected_leaf_id} crop={crop!r}",
+            f"filename={filename!r} size_bytes={len(img_bytes)} mode={capture_mode or 'upload'} "
+            f"burst_frames={len(burst_bytes)} extra_views={len(extra_images)} leaf_id={selected_leaf_id} crop={crop!r}",
             flush=True,
         )
-        # Execute 2-tier hierarchical inference pipeline
-        result = get_predictor().predict(
-            img_bytes,
-            crop=crop,
-            clarification_answer=clarification_answer,
-            request_id=request_id,
-            filename=filename,
-            extra_images=extra_images,
-            selected_leaf_id=selected_leaf_id,
-        )
+        # Execute unified hierarchical inference pipeline (multi-frame burst or single upload)
+        predictor_inst = get_predictor()
+        if use_multiframe:
+            result = predictor_inst.predict_multiframe(
+                burst_bytes,
+                crop=crop,
+                clarification_answer=clarification_answer,
+                request_id=request_id,
+                filenames=burst_names,
+                selected_leaf_id=selected_leaf_id,
+            )
+        else:
+            result = predictor_inst.predict(
+                img_bytes,
+                crop=crop,
+                clarification_answer=clarification_answer,
+                request_id=request_id,
+                filename=filename,
+                extra_images=extra_images,
+                selected_leaf_id=selected_leaf_id,
+            )
 
         if "error" in result and result.get("status") == "error":
             err_lower = result.get("error", "").lower()
@@ -1315,6 +1544,7 @@ def predict():
             result["success"] = False
             return jsonify(result), code
 
+        result["capture_mode"] = capture_mode or ("live_camera" if use_multiframe else "upload")
         return jsonify(_format_prediction_response(result)), 200
 
     except Exception as e:
@@ -1325,6 +1555,53 @@ def predict():
             "error": f"Prediction failed: {str(e)}",
             "status": "error"
         }), 500
+
+
+@app.route("/api/camera/detect-leaf", methods=["POST"])
+def api_camera_detect_leaf():
+    """Lightweight fast OpenCV leaf localization & image-quality endpoint for live camera preview."""
+    file = request.files.get("file") or request.files.get("image")
+    if not file or file.filename == "":
+        return jsonify({"success": False, "error": "No camera frame provided"}), 400
+    img_bytes = file.read()
+    if not img_bytes or not _is_valid_image_magic(img_bytes):
+        return jsonify({"success": False, "error": "Invalid image frame"}), 400
+    try:
+        import cv2
+        import numpy as np
+        from image_preprocessing import evaluate_image_quality
+        from leaf_detector import detect_leaves
+
+        arr = np.frombuffer(img_bytes, dtype=np.uint8)
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if bgr is None:
+            return jsonify({"success": False, "error": "Unable to decode frame"}), 400
+        h, w = bgr.shape[:2]
+        if max(h, w) > 480:
+            scale = 480.0 / float(max(h, w))
+            bgr = cv2.resize(bgr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+
+        quality = evaluate_image_quality(bgr)
+        det = detect_leaves(bgr)
+        sel = det.get("selected_candidate") or {}
+        return jsonify({
+            "success": True,
+            "leaf_detected": bool(det.get("leaf_detected")),
+            "leaf_count": int(det.get("leaf_count", 0)),
+            "confidence": float(det.get("detection_confidence", 0.0)),
+            "bbox_norm": sel.get("bbox_norm"),
+            "area_pct": sel.get("area_pct", 0.0),
+            "quality": {
+                "score": quality.get("score", 0.0),
+                "status": quality.get("status", "poor"),
+                "is_valid": bool(quality.get("is_valid")),
+                "laplacian_variance": quality.get("laplacian_variance", 0.0),
+                "mean_brightness": quality.get("mean_brightness", 0.0),
+                "issues": quality.get("issues", []),
+            },
+        }), 200
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 500
 
 
 # ============================================================================
@@ -1909,5 +2186,10 @@ def api_agriculture_dosage_history():
 
 if __name__ == "__main__":
     init_db()
+    if os.environ.get("FLORASCAN_PREWARM", "1") == "1":
+        _trigger_background_warmup()
     port = int(os.environ.get("PORT", 5000))
-    app.run(debug=True, host="0.0.0.0", port=port)
+    use_debug = os.environ.get("FLASK_DEBUG", "0") == "1"
+    use_reloader = os.environ.get("FLASK_USE_RELOADER", "0") == "1"
+    use_threaded = os.environ.get("FLASK_THREADED", "1") == "1"
+    app.run(debug=use_debug, use_reloader=use_reloader, host="0.0.0.0", port=port, threaded=use_threaded)

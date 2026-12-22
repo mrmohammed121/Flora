@@ -1,0 +1,51 @@
+{
+  "manifest_version": "1.0.0",
+  "purpose": "Target 30-species botanical identification taxonomy & dataset acquisition plan (NO weights trained for unverified species yet).",
+  "target_images_per_species": {
+    "min": 300,
+    "recommended": 400,
+    "max": 500
+  },
+  "split_policy": {
+    "train": 0.70,
+    "validation": 0.15,
+    "test": 0.15,
+    "grouping": "strict_session_and_near_duplicate_group"
+  },
+  "species": [
+    {"id": 1, "common_name": "Mango", "scientific_name": "Mangifera indica", "taxon_rank": "species", "category": "Fruit Tree", "organs": ["leaf", "tree", "fruit", "flower"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "MangoLeafBD (academic)", "Mobile Camera Collection"], "notes": "Urgent priority; currently collides with Citrus outdoors without species model."},
+    {"id": 2, "common_name": "Banana", "scientific_name": "Musa spp.", "taxon_rank": "genus", "category": "Fruit Tree", "organs": ["leaf", "whole_plant", "fruit"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "BananaLSD / Mendeley", "Mobile Camera Collection"], "notes": "Genus-level class (Musa spp.) covers cultivated dessert/cooking varieties."},
+    {"id": 3, "common_name": "Guava", "scientific_name": "Psidium guajava", "taxon_rank": "species", "category": "Fruit Tree", "organs": ["leaf", "tree", "fruit", "flower"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mendeley Guava Leaf", "Mobile Camera Collection"]},
+    {"id": 4, "common_name": "Papaya", "scientific_name": "Carica papaya", "taxon_rank": "species", "category": "Fruit Tree", "organs": ["leaf", "whole_plant", "fruit"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"]},
+    {"id": 5, "common_name": "Coconut", "scientific_name": "Cocos nucifera", "taxon_rank": "species", "category": "Fruit Tree", "organs": ["leaf", "tree", "fruit"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"]},
+    {"id": 6, "common_name": "Apple", "scientific_name": "Malus domestica", "taxon_rank": "species", "category": "Fruit Tree", "organs": ["leaf", "tree", "fruit", "flower"], "trained_in_disease_cnn": true, "dataset_sources": ["PlantVillage", "PlantDoc", "iNaturalist Open Data"], "notes": "Leaf disease CNN exists; needs outdoor whole-tree/flower data for species model."},
+    {"id": 7, "common_name": "Citrus", "scientific_name": "Citrus spp.", "taxon_rank": "genus", "category": "Fruit Tree", "organs": ["leaf", "tree", "fruit", "flower"], "trained_in_disease_cnn": true, "dataset_sources": ["PlantVillage (HLB)", "iNaturalist Open Data", "Wikimedia", "Mobile Camera Collection"], "notes": "Genus-level class uniting sweet orange, lemon, lime, and mandarin."},
+    {"id": 8, "common_name": "Pomegranate", "scientific_name": "Punica granatum", "taxon_rank": "species", "category": "Fruit Tree", "organs": ["leaf", "tree", "fruit", "flower"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Pomegranate Disease Datasets (Mendeley)", "Mobile Camera Collection"]},
+
+    {"id": 9, "common_name": "Tomato", "scientific_name": "Solanum lycopersicum", "taxon_rank": "species", "category": "Vegetable Crop", "organs": ["leaf", "whole_plant", "fruit", "flower"], "trained_in_disease_cnn": true, "dataset_sources": ["PlantVillage", "PlantDoc", "iNaturalist Open Data"]},
+    {"id": 10, "common_name": "Potato", "scientific_name": "Solanum tuberosum", "taxon_rank": "species", "category": "Vegetable Crop", "organs": ["leaf", "whole_plant", "flower"], "trained_in_disease_cnn": true, "dataset_sources": ["PlantVillage", "PlantDoc", "iNaturalist Open Data"]},
+    {"id": 11, "common_name": "Brinjal / Eggplant", "scientific_name": "Solanum melongena", "taxon_rank": "species", "category": "Vegetable Crop", "organs": ["leaf", "whole_plant", "fruit", "flower"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"]},
+    {"id": 12, "common_name": "Chilli / Pepper", "scientific_name": "Capsicum annuum", "taxon_rank": "species", "category": "Vegetable Crop", "organs": ["leaf", "whole_plant", "fruit"], "trained_in_disease_cnn": true, "dataset_sources": ["PlantVillage (Bell Pepper)", "PlantDoc", "iNaturalist Open Data"]},
+    {"id": 13, "common_name": "Cabbage", "scientific_name": "Brassica oleracea var. capitata", "taxon_rank": "variety", "category": "Vegetable Crop", "organs": ["leaf", "whole_plant"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"]},
+    {"id": 14, "common_name": "Okra", "scientific_name": "Abelmoschus esculentus", "taxon_rank": "species", "category": "Vegetable Crop", "organs": ["leaf", "whole_plant", "fruit", "flower"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"]},
+    {"id": 15, "common_name": "Cucumber", "scientific_name": "Cucumis sativus", "taxon_rank": "species", "category": "Vegetable Crop", "organs": ["leaf", "whole_plant", "fruit", "flower"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Cucumber Leaf Dataset (Mendeley)", "Mobile Camera Collection"]},
+
+    {"id": 16, "common_name": "Rose", "scientific_name": "Rosa spp.", "taxon_rank": "genus", "category": "Ornamental Flower", "organs": ["leaf", "flower", "whole_plant"], "trained_in_disease_cnn": true, "dataset_sources": ["iNaturalist Open Data", "Wikimedia", "Mobile Camera Collection"], "notes": "Genus-level class (Rosa spp.). Must include both rose flowers and compound serrated leaves."},
+    {"id": 17, "common_name": "Hibiscus", "scientific_name": "Hibiscus rosa-sinensis", "taxon_rank": "species", "category": "Ornamental Flower", "organs": ["flower", "leaf", "whole_plant"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"]},
+    {"id": 18, "common_name": "Jasmine", "scientific_name": "Jasminum spp.", "taxon_rank": "genus", "category": "Ornamental Flower", "organs": ["flower", "leaf", "whole_plant"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"], "notes": "Genus-level class across J. sambac / J. officinale."},
+    {"id": 19, "common_name": "Sunflower", "scientific_name": "Helianthus annuus", "taxon_rank": "species", "category": "Ornamental Flower", "organs": ["flower", "leaf", "whole_plant"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"]},
+    {"id": 20, "common_name": "Marigold", "scientific_name": "Tagetes erecta", "taxon_rank": "species", "category": "Ornamental Flower", "organs": ["flower", "leaf", "whole_plant"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"]},
+
+    {"id": 21, "common_name": "Rice", "scientific_name": "Oryza sativa", "taxon_rank": "species", "category": "Agricultural Crop", "organs": ["leaf", "whole_plant"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mendeley Rice Leaf", "Mobile Camera Collection"]},
+    {"id": 22, "common_name": "Wheat", "scientific_name": "Triticum aestivum", "taxon_rank": "species", "category": "Agricultural Crop", "organs": ["leaf", "whole_plant"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Wheat Rust Datasets", "Mobile Camera Collection"]},
+    {"id": 23, "common_name": "Maize", "scientific_name": "Zea mays", "taxon_rank": "species", "category": "Agricultural Crop", "organs": ["leaf", "whole_plant", "fruit"], "trained_in_disease_cnn": false, "dataset_sources": ["PlantVillage (Corn)", "PlantDoc", "iNaturalist Open Data"]},
+    {"id": 24, "common_name": "Cotton", "scientific_name": "Gossypium hirsutum", "taxon_rank": "species", "category": "Agricultural Crop", "organs": ["leaf", "whole_plant", "flower", "fruit"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Cotton Leaf Datasets", "Mobile Camera Collection"]},
+    {"id": 25, "common_name": "Sugarcane", "scientific_name": "Saccharum officinarum", "taxon_rank": "species", "category": "Agricultural Crop", "organs": ["leaf", "whole_plant"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Sugarcane Leaf Dataset", "Mobile Camera Collection"]},
+
+    {"id": 26, "common_name": "Tulsi / Holy Basil", "scientific_name": "Ocimum tenuiflorum", "taxon_rank": "species", "category": "Herb & Medicinal", "organs": ["leaf", "whole_plant", "flower"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"], "notes": "Limited public lab datasets; requires mobile field photography."},
+    {"id": 27, "common_name": "Neem", "scientific_name": "Azadirachta indica", "taxon_rank": "species", "category": "Herb & Medicinal", "organs": ["leaf", "tree", "fruit"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"]},
+    {"id": 28, "common_name": "Mint", "scientific_name": "Mentha spp.", "taxon_rank": "genus", "category": "Herb & Medicinal", "organs": ["leaf", "whole_plant"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"], "notes": "Genus-level class across Mentha spicata / piperita."},
+    {"id": 29, "common_name": "Coriander", "scientific_name": "Coriandrum sativum", "taxon_rank": "species", "category": "Herb & Medicinal", "organs": ["leaf", "whole_plant", "flower"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"], "notes": "Limited public imagery; requires local field collection."},
+    {"id": 30, "common_name": "Aloe Vera", "scientific_name": "Aloe vera", "taxon_rank": "species", "category": "Herb & Medicinal", "organs": ["leaf", "whole_plant"], "trained_in_disease_cnn": false, "dataset_sources": ["iNaturalist Open Data", "Mobile Camera Collection"]}
+  ]
+}

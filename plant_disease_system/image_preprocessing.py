@@ -17,7 +17,6 @@ import base64
 import cv2
 import numpy as np
 import torch
-from torchvision import transforms
 from PIL import Image, ImageOps
 
 # ImageNet normalization standard (identical to model training)
@@ -283,25 +282,32 @@ def calculate_lesion_metrics(cv_bgr, is_healthy=False, leaf_mask_u8=None, mask_q
     min_required_pixels = max(350, int(h * w * 0.03))
     mask_reliable = bool(sig_leaf) and leaf_pixels >= min_required_pixels
 
-    # 3. Detect Pathological Lesions & Necrosis inside Leaf ROI using local contrast + LAB shift
-    # (prevents naturally dark shaded healthy leaves or veins from counting as lesions)
+    # 3. Detect Pathological Lesions & Necrosis inside Leaf ROI using local contrast + chromatic shift
+    # (prevents dark green shadows, raised leaf veins, or olive-green foliage from counting as lesions)
     blur_l = cv2.GaussianBlur(cl, (31, 31), 0)
-    local_dark_contrast = (blur_l.astype(np.int16) - cl.astype(np.int16)) >= 10
-    brown_red_shift = a_chan > 134 if "a_chan" in locals() else (a > 134)
+    local_dark_contrast = (blur_l.astype(np.int16) - cl.astype(np.int16)) >= 18
+    brown_red_shift = a_chan > 136 if "a_chan" in locals() else (a > 136)
 
+    norm_b, norm_g, norm_r = cv2.split(normalized_bgr)
+    non_green_dark = (
+        ((hsv[:, :, 0] < 25) | (hsv[:, :, 0] >= 155) | (hsv[:, :, 1] < 45))
+        & (norm_r.astype(np.int16) >= norm_g.astype(np.int16) - 8)
+    )
     dark_necrosis1 = cv2.inRange(hsv, np.array([0, 25, 20]), np.array([22, 255, 135]))
     dark_necrosis2 = cv2.inRange(hsv, np.array([160, 25, 20]), np.array([180, 255, 135]))
-    dark_gray_rot = (gray < 68) & (gray >= 20) & (leaf_roi_mask > 0)
+    dark_gray_rot = (gray < 68) & (gray >= 20) & (leaf_roi_mask > 0) & non_green_dark
     contrast_gated_dark = cv2.bitwise_and(
         cv2.bitwise_or(cv2.bitwise_or(dark_necrosis1, dark_necrosis2), dark_gray_rot.astype(np.uint8) * 255),
         ((local_dark_contrast | brown_red_shift).astype(np.uint8) * 255),
     )
 
-    # Chlorotic yellowing near lesions or distinct high-chroma chlorosis (avoid healthy yellow-green glow)
-    yellow_chlorosis = cv2.inRange(hsv, np.array([16, 85, 70]), np.array([28, 255, 230]))
-    if np.any(contrast_gated_dark > 0):
-        # Keep yellow halos / distinct patch chlorosis
-        pass
+    # Amber-yellow pathological chlorosis (excludes H=24..28 healthy sunlit olive-green foliage)
+    amber_hsv = cv2.inRange(hsv, np.array([14, 95, 85]), np.array([23, 255, 235]))
+    yellow_chroma = (
+        (norm_r.astype(np.int16) >= norm_g.astype(np.int16) - 18)
+        & ((norm_r.astype(np.int16) - norm_b.astype(np.int16)) >= 40)
+    )
+    yellow_chlorosis = cv2.bitwise_and(amber_hsv, yellow_chroma.astype(np.uint8) * 255)
 
     lesion_mask = cv2.bitwise_or(contrast_gated_dark, yellow_chlorosis)
     lesion_mask = cv2.bitwise_and(lesion_mask, leaf_roi_mask)

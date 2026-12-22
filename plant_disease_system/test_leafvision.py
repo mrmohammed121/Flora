@@ -3,7 +3,7 @@ test_leafvision.py - Verification Suite for BSD-3 Agricultural Backbone Extensio
 
 Verifies:
 1. License guard blocks un-licensed LABA-SNU/LeafVision checkpoints/LFS pointers.
-2. Config & class mapping schema integrity (38 species, 92 diseases, 3 health labels).
+2. Config & class mapping schema integrity (38 species, 98 diseases, 3 health labels).
 3. Preprocessing determinism, EXIF transpose, RGB channels, and symptom-preserving ROI crop.
 4. Trained BSD-3 EfficientNet-B0 & ResNet-18 checkpoints load with weights_only=True,
    strict=True, pass CPU forward pass, reject Background/OOD, and emit calibrated outputs.
@@ -45,7 +45,7 @@ class TestLeafVisionAlternative(unittest.TestCase):
         with open(os.path.join(BASE_DIR, cfg["class_mapping_path"]), "r", encoding="utf-8") as f:
             mp = json.load(f)
         self.assertEqual(mp["num_species"], 38)
-        self.assertEqual(mp["num_diseases"], 92)
+        self.assertEqual(mp["num_diseases"], 98)
         self.assertEqual(mp["health_labels"], ["background", "diseased", "healthy"])
 
     def test_03_preprocessing_exif_rgb_and_roi_preserve(self):

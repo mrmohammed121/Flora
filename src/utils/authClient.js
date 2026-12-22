@@ -4,17 +4,25 @@
  * Eliminates "Failed to fetch" errors by routing requests directly to the backend.
  */
 
-import { API_BASE_URL } from '../config/api';
-
-const AUTH_BASE_URL = `${API_BASE_URL}/api/auth`;
+import { API_BASE_URL, resolvePredictionBaseUrl } from '../config/api';
 
 const SESSION_STORAGE_KEY = 'krishi_sakha_session';
 const TOKEN_STORAGE_KEY = 'krishi_sakha_token';
 
 class KrishiAuthClient {
   constructor() {
-    this.baseUrl = AUTH_BASE_URL;
+    this.baseUrl = `${API_BASE_URL}/api/auth`;
     this._listeners = new Set();
+  }
+
+  async _authUrl(path = '') {
+    const base = await resolvePredictionBaseUrl();
+    return `${base}/api/auth${path}`;
+  }
+
+  async _apiUrl(path = '') {
+    const base = await resolvePredictionBaseUrl();
+    return `${base}${path}`;
   }
 
   subscribe(listener) {
@@ -72,7 +80,7 @@ class KrishiAuthClient {
   }
 
   async signUp({ email, password, name, confirmPassword, confirm_password }) {
-    const res = await fetch(`${this.baseUrl}/register`, {
+    const res = await fetch(await this._authUrl('/register'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
@@ -102,7 +110,7 @@ class KrishiAuthClient {
   }
 
   async signIn({ email, password }) {
-    const res = await fetch(`${this.baseUrl}/login`, {
+    const res = await fetch(await this._authUrl('/login'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
@@ -130,8 +138,9 @@ class KrishiAuthClient {
   }
 
   async signInWithGoogle(payload = {}) {
+    const googleUrl = await this._authUrl('/google');
     try {
-      const res = await fetch(`${this.baseUrl}/google`, {
+      const res = await fetch(googleUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
@@ -155,14 +164,14 @@ class KrishiAuthClient {
       return { user: data.user, token: data.token };
     } catch (err) {
       if (err.name === 'TypeError' && err.message?.includes('fetch')) {
-        throw new Error(`Unable to connect to authentication server at ${this.baseUrl}. Please verify the backend is running.`);
+        throw new Error(`Unable to connect to authentication server at ${googleUrl}. Please verify the backend is running.`);
       }
       throw err;
     }
   }
 
   async forgotPassword(email) {
-    const res = await fetch(`${this.baseUrl}/forgot-password`, {
+    const res = await fetch(await this._authUrl('/forgot-password'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
@@ -178,7 +187,7 @@ class KrishiAuthClient {
   }
 
   async resetPassword({ email, password, confirmPassword }) {
-    const res = await fetch(`${this.baseUrl}/reset-password`, {
+    const res = await fetch(await this._authUrl('/reset-password'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
@@ -199,7 +208,7 @@ class KrishiAuthClient {
 
   async signOut() {
     try {
-      await fetch(`${this.baseUrl}/logout`, {
+      await fetch(await this._authUrl('/logout'), {
         method: 'POST',
         headers: this.getAuthHeaders()
       });
@@ -217,7 +226,7 @@ class KrishiAuthClient {
     if (!token) return this.getState();
 
     try {
-      const res = await fetch(`${this.baseUrl}/me`, {
+      const res = await fetch(await this._authUrl('/me'), {
         method: 'GET',
         headers: this.getAuthHeaders()
       });
@@ -241,7 +250,7 @@ class KrishiAuthClient {
   }
 
   async getProfile() {
-    const res = await fetch(`${this.baseUrl}/profile`, {
+    const res = await fetch(await this._authUrl('/profile'), {
       method: 'GET',
       headers: this.getAuthHeaders()
     });
@@ -251,7 +260,7 @@ class KrishiAuthClient {
   }
 
   async updateProfile(profileData) {
-    const res = await fetch(`${this.baseUrl}/profile`, {
+    const res = await fetch(await this._authUrl('/profile'), {
       method: 'PUT',
       headers: this.getAuthHeaders(),
       body: JSON.stringify(profileData)
@@ -267,7 +276,7 @@ class KrishiAuthClient {
 
   // Dashboard Saved Advice
   async getSavedAdvice() {
-    const res = await fetch(`${API_BASE_URL}/api/advice`, {
+    const res = await fetch(await this._apiUrl('/api/advice'), {
       method: 'GET',
       headers: this.getAuthHeaders()
     });
@@ -277,7 +286,7 @@ class KrishiAuthClient {
   }
 
   async saveAdvice(adviceData) {
-    const res = await fetch(`${API_BASE_URL}/api/advice`, {
+    const res = await fetch(await this._apiUrl('/api/advice'), {
       method: 'POST',
       headers: this.getAuthHeaders(),
       body: JSON.stringify(adviceData)
@@ -288,7 +297,7 @@ class KrishiAuthClient {
   }
 
   async deleteAdvice(adviceId) {
-    const res = await fetch(`${API_BASE_URL}/api/advice/${adviceId}`, {
+    const res = await fetch(await this._apiUrl(`/api/advice/${adviceId}`), {
       method: 'DELETE',
       headers: this.getAuthHeaders()
     });

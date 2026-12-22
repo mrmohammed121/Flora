@@ -377,7 +377,7 @@ export default function DashboardModal({
                             {scan.crop} — {scan.disease_name || scan.diseaseName}
                           </p>
                           <p className="text-[11px] text-slate-400">
-                            Confidence: {scan.confidence}% · Severity: {scan.severity} · {scan.timestamp?.slice(0, 10)}
+                            Confidence: {scan.confidence != null ? `${scan.confidence}%` : 'N/A'} · Severity: {scan.severity || 'Unknown'} · {scan.timestamp?.slice(0, 10)}
                           </p>
                         </div>
                       </div>

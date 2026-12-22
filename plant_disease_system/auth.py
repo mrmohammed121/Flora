@@ -15,8 +15,6 @@ import secrets
 import logging
 from functools import wraps
 from flask import request, jsonify, g
-import jwt
-from jwt import ExpiredSignatureError, InvalidTokenError
 from dotenv import load_dotenv
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -67,6 +65,7 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 def generate_jwt(user: dict) -> str:
     """Generates a signed HS256 JWT containing user identity and expiration."""
+    import jwt
     now = int(time.time())
     payload = {
         "sub": str(user.get("id")),
@@ -88,6 +87,8 @@ def validate_jwt(token: str) -> dict:
     1. First tries local HS256 signature using required AUTH_SECRET_KEY
     2. Falls back to JWKS if configured
     """
+    import jwt
+    from jwt import ExpiredSignatureError, InvalidTokenError
     secret = (os.getenv("AUTH_SECRET_KEY") or "").strip()
     if len(secret) >= 32:
         try:
@@ -141,6 +142,7 @@ def require_auth(f):
     """
     @wraps(f)
     def decorated_function(*args, **kwargs):
+        from jwt import ExpiredSignatureError, InvalidTokenError
         auth_header = request.headers.get("Authorization", "")
         if not auth_header or not auth_header.startswith("Bearer "):
             return jsonify({

@@ -4,9 +4,7 @@
  */
 
 import { authClient } from './authClient';
-import { API_BASE_URL } from '../config/api';
-
-const API_BASE = API_BASE_URL;
+import { resolvePredictionBaseUrl } from '../config/api';
 
 function getAuthHeaders() {
   const token = authClient.getToken();
@@ -28,7 +26,8 @@ export async function fetchUserScans(page = 1, pageSize = 25) {
     throw new Error('Authentication required to access cloud scan records.');
   }
 
-  const res = await fetch(`${API_BASE}/api/scans?page=${page}&page_size=${pageSize}`, {
+  const apiBase = await resolvePredictionBaseUrl();
+  const res = await fetch(`${apiBase}/api/scans?page=${page}&page_size=${pageSize}`, {
     method: 'GET',
     headers
   });
@@ -56,7 +55,8 @@ export async function saveUserScan(scanData) {
     throw new Error('Authentication required to save scan to cloud.');
   }
 
-  const res = await fetch(`${API_BASE}/api/scans`, {
+  const apiBase = await resolvePredictionBaseUrl();
+  const res = await fetch(`${apiBase}/api/scans`, {
     method: 'POST',
     headers,
     body: JSON.stringify(scanData)
@@ -79,7 +79,8 @@ export async function deleteUserScan(scanId) {
     throw new Error('Authentication required to delete cloud scan.');
   }
 
-  const res = await fetch(`${API_BASE}/api/scans/${scanId}`, {
+  const apiBase = await resolvePredictionBaseUrl();
+  const res = await fetch(`${apiBase}/api/scans/${scanId}`, {
     method: 'DELETE',
     headers
   });
@@ -97,7 +98,8 @@ export async function deleteUserScan(scanId) {
  */
 export async function checkNeonDbHealth() {
   try {
-    const res = await fetch(`${API_BASE}/api/db/health`);
+    const apiBase = await resolvePredictionBaseUrl();
+    const res = await fetch(`${apiBase}/api/db/health`);
     return await res.json();
   } catch (err) {
     return {

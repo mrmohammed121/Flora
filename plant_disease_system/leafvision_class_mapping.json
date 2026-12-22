@@ -1,8 +1,8 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "1.2.0",
   "source_manifest": "reports/clean_unified_splits.jsonl",
   "num_species": 38,
-  "num_diseases": 92,
+  "num_diseases": 98,
   "num_health_states": 3,
   "species_names": [
     "Apple",
@@ -176,7 +176,13 @@
     "Tomato | Septoria Leaf Spot",
     "Tomato | Tomato Mosaic Virus",
     "Tomato | Yellow Leaf Curl Virus",
-    "Zucchini | Zucchini Yellow Mosaic Virus"
+    "Zucchini | Zucchini Yellow Mosaic Virus",
+    "Mango | Anthracnose",
+    "Mango | Bacterial Canker",
+    "Mango | Dieback",
+    "Mango | Healthy",
+    "Mango | Powdery Mildew",
+    "Mango | Sooty Mould"
   ],
   "disease_to_idx": {
     "Apple | Apple Mosaic Virus": 0,
@@ -270,7 +276,13 @@
     "Tomato | Septoria Leaf Spot": 88,
     "Tomato | Tomato Mosaic Virus": 89,
     "Tomato | Yellow Leaf Curl Virus": 90,
-    "Zucchini | Zucchini Yellow Mosaic Virus": 91
+    "Zucchini | Zucchini Yellow Mosaic Virus": 91,
+    "Mango | Anthracnose": 92,
+    "Mango | Bacterial Canker": 93,
+    "Mango | Dieback": 94,
+    "Mango | Healthy": 95,
+    "Mango | Powdery Mildew": 96,
+    "Mango | Sooty Mould": 97
   },
   "health_labels": [
     "background",
@@ -321,5 +333,6 @@
     "Tobacco": "Nicotiana tabacum",
     "Tomato": "Solanum lycopersicum",
     "Zucchini": "Cucurbita pepo"
-  }
+  },
+  "base_disease_count": 92
 }

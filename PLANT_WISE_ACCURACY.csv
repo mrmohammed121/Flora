@@ -1,0 +1,38 @@
+Plant Name,Total Tested Images,Correct Species Predictions,Correct Disease Predictions,Wrong Predictions,Uncertain Predictions,Unsupported Predictions,Species Accuracy (%),Disease Accuracy (%),Treatment Availability,Retraining Required
+Apple,283,170,119,53,107,1,60.07,42.05,Full (diseases.json + chemical/IPM),Yes
+Banana,90,80,75,6,7,0,88.89,83.33,General IPM / Management (No synthetic chemical),No
+Bean,123,55,40,26,56,1,44.72,32.52,General IPM / Management (No synthetic chemical),Yes
+Blueberry,78,54,51,6,18,0,69.23,65.38,General IPM / Management (No synthetic chemical),No
+Brinjal / Eggplant,63,41,40,7,16,0,65.08,63.49,General IPM / Management (No synthetic chemical),No
+Broccoli,65,44,41,11,12,0,67.69,63.08,General IPM / Management (No synthetic chemical),No
+Cabbage,112,79,77,12,22,1,70.54,68.75,General IPM / Management (No synthetic chemical),No
+Carrot,14,14,14,0,0,0,100.0,100.0,General IPM / Management (No synthetic chemical),Yes
+Cauliflower,52,37,36,7,8,0,71.15,69.23,General IPM / Management (No synthetic chemical),Yes
+Celery,61,50,46,6,9,0,81.97,75.41,General IPM / Management (No synthetic chemical),No
+Cherry,118,61,57,18,43,0,51.69,48.31,General IPM / Management (No synthetic chemical),Yes
+Citrus,159,138,122,14,21,0,86.79,76.73,Full (diseases.json + chemical/IPM),No
+Coffee,63,53,51,5,7,0,84.13,80.95,General IPM / Management (No synthetic chemical),No
+Cucumber,184,128,108,41,35,0,69.57,58.7,Full (diseases.json + chemical/IPM),No
+Garlic,99,74,64,12,22,1,74.75,64.65,General IPM / Management (No synthetic chemical),No
+Ginger,63,36,28,17,16,0,57.14,44.44,General IPM / Management (No synthetic chemical),Yes
+Grape,202,145,91,39,72,0,71.78,45.05,General IPM / Management (No synthetic chemical),No
+Hibiscus,20,16,0,1,2,16,80.0,N/A (Species-Only),Species-Only (Needs disease data),Yes
+Lettuce,86,61,47,17,21,0,70.93,54.65,General IPM / Management (No synthetic chemical),No
+Maize,214,197,144,19,49,0,92.06,67.29,General IPM / Management (No synthetic chemical),No
+Mango,18,8,0,2,7,9,44.44,N/A (Species-Only),Species-Only (Needs disease data),Yes
+Maple,89,73,73,7,7,1,82.02,82.02,General IPM / Management (No synthetic chemical),No
+Neem,17,9,0,0,7,10,52.94,N/A (Species-Only),Species-Only (Needs disease data),Yes
+Peach,78,42,39,10,28,0,53.85,50.0,General IPM / Management (No synthetic chemical),Yes
+Pepper,81,52,48,15,18,0,64.2,59.26,Full (diseases.json + chemical/IPM),Yes
+Plum,76,36,34,15,25,1,47.37,44.74,General IPM / Management (No synthetic chemical),Yes
+Potato,149,102,70,28,51,0,68.46,46.98,Full (diseases.json + chemical/IPM),No
+Raspberry,35,28,28,1,6,0,80.0,80.0,General IPM / Management (No synthetic chemical),Yes
+Rice,122,112,83,20,19,0,91.8,68.03,General IPM / Management (No synthetic chemical),No
+Rose,31,17,7,2,14,1,54.84,58.33,Full (diseases.json + chemical/IPM),Yes
+Soybean,47,26,26,12,9,0,55.32,55.32,General IPM / Management (No synthetic chemical),Yes
+Squash,133,87,62,18,53,0,65.41,46.62,General IPM / Management (No synthetic chemical),No
+Strawberry,73,60,45,4,24,0,82.19,61.64,General IPM / Management (No synthetic chemical),No
+Sweet Basil,131,112,105,12,14,0,85.5,80.15,General IPM / Management (No synthetic chemical),No
+Tobacco,31,17,13,3,15,0,54.84,41.94,General IPM / Management (No synthetic chemical),Yes
+Tomato,404,257,104,78,221,0,63.61,27.37,Full (diseases.json + chemical/IPM),Yes
+Zucchini,35,14,14,3,18,0,40.0,40.0,General IPM / Management (No synthetic chemical),Yes

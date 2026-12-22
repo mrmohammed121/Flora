@@ -23,10 +23,13 @@ export const LOCAL_DEV_API_URL = 'http://127.0.0.1:5000';
 export const PREDICTION_TIMEOUT_MS = 120000; // 120 seconds
 
 let _lastWarmAt = 0;
+let _cachedBaseUrl = null;
+let _cacheExpiresAt = 0;
+let _inFlightResolve = null;
 
 /**
  * Fires a lightweight non-blocking /health ping (throttled once per 60s)
- * so Render wakes up before the user clicks Analyze Disease.
+ * against the active backend (localhost on dev, Render in production).
  */
 export function warmBackend() {
   if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
@@ -34,34 +37,53 @@ export function warmBackend() {
   if (now - _lastWarmAt < 60000) return;
   _lastWarmAt = now;
   resolvePredictionBaseUrl()
-    .then((base) => fetch(`${base}/health`, { method: 'GET' }).catch(() => {}))
+    .then((base) => fetch(`${base}/health?quick=1`, { method: 'GET' }).catch(() => {}))
     .catch(() => {});
 }
 
 /**
  * When running locally (localhost / 127.0.0.1), prefer the local Flask backend
- * if it is alive on port 5000 so local development is fast and resilient.
+ * if it responds on port 5000; cached briefly to avoid repeated /health probes.
  * Production origins (e.g. Vercel) always use API_BASE_URL.
  */
-export async function resolvePredictionBaseUrl() {
+export async function resolvePredictionBaseUrl(forceRefresh = false) {
   if (
     typeof window !== 'undefined' &&
     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
     !API_BASE_URL.includes('127.0.0.1') &&
     !API_BASE_URL.includes('localhost')
   ) {
-    try {
-      const controller = new AbortController();
-      const id = setTimeout(() => controller.abort(), 1500);
-      const res = await fetch(`${LOCAL_DEV_API_URL}/health`, {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      clearTimeout(id);
-      if (res.ok) return LOCAL_DEV_API_URL;
-    } catch {
-      // Local Flask server not running; fall through to API_BASE_URL
+    const now = Date.now();
+    if (!forceRefresh && _cachedBaseUrl && now < _cacheExpiresAt) {
+      return _cachedBaseUrl;
     }
+    if (_inFlightResolve) {
+      return _inFlightResolve;
+    }
+    _inFlightResolve = (async () => {
+      try {
+        const controller = new AbortController();
+        const id = setTimeout(() => controller.abort(), 2000);
+        const res = await fetch(`${LOCAL_DEV_API_URL}/health?quick=1`, {
+          method: 'GET',
+          signal: controller.signal,
+        });
+        clearTimeout(id);
+        if (res.ok) {
+          _cachedBaseUrl = LOCAL_DEV_API_URL;
+          _cacheExpiresAt = Date.now() + 15000;
+          return LOCAL_DEV_API_URL;
+        }
+      } catch {
+        // Local Flask server not reachable; fall through to API_BASE_URL
+      } finally {
+        _inFlightResolve = null;
+      }
+      _cachedBaseUrl = API_BASE_URL;
+      _cacheExpiresAt = Date.now() + 4000;
+      return API_BASE_URL;
+    })();
+    return _inFlightResolve;
   }
   return API_BASE_URL;
 }

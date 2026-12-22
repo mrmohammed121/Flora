@@ -559,7 +559,8 @@ If the user asks questions referring to "this leaf", "my scan", "current diagnos
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PREDICTION_TIMEOUT_MS);
 
-    const res = await fetch(`${API_BASE_URL}/api/chat`, {
+    const chatBase = await resolvePredictionBaseUrl();
+    const res = await fetch(`${chatBase}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

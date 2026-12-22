@@ -291,8 +291,20 @@ export default function App() {
   const [isCameraActive, setIsCameraActive] = useState(false);
   const [cameraFacingMode, setCameraFacingMode] = useState('environment'); // 'environment' | 'user'
   const [cameraError, setCameraError] = useState('');
-  const [capturedShot, setCapturedShot] = useState(null); // { file, url, metrics }
-  const [cameraQuality, setCameraQuality] = useState({ ready: false, hint: 'Initializing camera...', brightness: 0, sharpness: 0 });
+  const [capturedShot, setCapturedShot] = useState(null); // { file, url, metrics, frameCount, rejectedCount }
+  const [isBurstCapturing, setIsBurstCapturing] = useState(false);
+  const [burstProgress, setBurstProgress] = useState(null); // { captured, total, rejected, stage }
+  const [cameraQuality, setCameraQuality] = useState({
+    ready: false,
+    stage: 'cameraStageInit',
+    hint: 'Initializing camera...',
+    brightness: 0,
+    sharpness: 0,
+    leafDetected: false,
+    leafBox: null,
+    coveragePct: 0,
+    resolution: '',
+  });
   const [extraViews, setExtraViews] = useState([]); // optional additional specimen views [{ organ, file, url }]
   const [isLoading, setIsLoading] = useState(false);
   const [loadingElapsed, setLoadingElapsed] = useState(0);
@@ -405,9 +417,9 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleHashCheck);
   }, []);
 
-  // Pre-warm Render backend on load and keep it warm while this tab stays open (free tier sleeps after ~15 min idle, cold start ~85s)
+  // Pre-warm active backend (localhost on dev, Render in production) on load and keep alive while tab is open
   useEffect(() => {
-    const warm = () => fetch(`${API_BASE_URL}/health`, { method: 'GET' }).catch(() => {});
+    const warm = () => resolvePredictionBaseUrl().then((base) => fetch(`${base}/health?quick=1`, { method: 'GET' })).catch(() => {});
     warm();
     const id = setInterval(warm, 10 * 60 * 1000);
     return () => clearInterval(id);
@@ -431,6 +443,8 @@ export default function App() {
   const activeRequestIdRef = useRef(null);
   const analyzeAbortRef = useRef(null);
   const lastFileSignatureRef = useRef(null);
+  const lastBurstFilesRef = useRef([]);
+  const burstAbortRef = useRef(false);
 
   const appT = {
     brandBadge: t('heroBadge'),
@@ -528,10 +542,10 @@ export default function App() {
     }
   }, [language, activePresetKey]);
 
-  // Client-side image compression for rapid transmission (backend downscales to 512px)
-  const compressImage = (file, maxWidth = 640, maxHeight = 640, quality = 0.78) => {
+  // Client-side image compression aligned with live camera fidelity (1280px @ 0.90)
+  const compressImage = (file, maxWidth = 1280, maxHeight = 1280, quality = 0.90) => {
     return new Promise((resolve) => {
-      if (!file.type.startsWith('image/') || file.size < 120 * 1024) {
+      if (!file.type.startsWith('image/') || file.size < 300 * 1024) {
         resolve(file);
         return;
       }
@@ -582,33 +596,95 @@ export default function App() {
     });
   };
 
-  // Local browser-only frame quality heuristic (96x72 downsample; never uploads video frames)
+  // Computes visible crop rect matching <video class="object-cover"> so preview reticle matches capture
+  const getVisibleVideoCrop = (video) => {
+    const vw = video?.videoWidth || 640;
+    const vh = video?.videoHeight || 480;
+    const cw = video?.clientWidth || vw;
+    const ch = video?.clientHeight || vh;
+    if (!vw || !vh || !cw || !ch) return { sx: 0, sy: 0, sw: vw, sh: vh, vw, vh };
+    const vidAspect = vw / vh;
+    const boxAspect = cw / ch;
+    let sw = vw;
+    let sh = vh;
+    let sx = 0;
+    let sy = 0;
+    if (Math.abs(vidAspect - boxAspect) > 0.03) {
+      if (vidAspect > boxAspect) {
+        sw = Math.round(vh * boxAspect);
+        sx = Math.max(0, Math.round((vw - sw) / 2));
+      } else {
+        sh = Math.round(vw / boxAspect);
+        sy = Math.max(0, Math.round((vh - sh) / 2));
+      }
+    }
+    return { sx, sy, sw, sh, vw, vh };
+  };
+
+  // Local browser-only frame quality & foliar bbox heuristic (128x96 downsample; never spams backend)
   const evaluateVideoFrameQuality = (video) => {
     if (!video || !video.videoWidth || !video.videoHeight) return null;
     try {
-      const w = 96;
-      const h = 72;
+      const { sx, sy, sw, sh, vw, vh } = getVisibleVideoCrop(video);
+      const w = 128;
+      const h = 96;
       const c = document.createElement('canvas');
       c.width = w;
       c.height = h;
       const ctx = c.getContext('2d', { willReadFrequently: true });
-      ctx.drawImage(video, 0, 0, w, h);
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
       const data = ctx.getImageData(0, 0, w, h).data;
       const gray = new Float32Array(w * h);
+      const hist = new Float32Array(16);
       let lumSum = 0;
-      for (let i = 0, p = 0; i < data.length; i += 4, p += 1) {
-        const g = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-        gray[p] = g;
-        lumSum += g;
-      }
-      const brightness = lumSum / (w * h);
+      let clipCount = 0;
+      let leafPixels = 0;
+      let minX = w, minY = h, maxX = -1, maxY = -1;
 
-      // Center ROI sharpness & variance vs border to estimate focus + subject framing
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const p = y * w + x;
+          const i = p * 4;
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          gray[p] = lum;
+          lumSum += lum;
+          if (lum > 244) clipCount++;
+
+          const maxC = Math.max(r, g, b);
+          const minC = Math.min(r, g, b);
+          const diff = maxC - minC;
+          const isGreenLeaf = g > 28 && g >= r * 1.03 && g >= b * 1.05 && diff >= 12;
+          const isDiseasedTissue = r > 58 && g > 38 && (r - b) >= 18 && diff >= 18 && lum < 232;
+          const isFoliar = isGreenLeaf || isDiseasedTissue;
+
+          if (isFoliar) {
+            leafPixels++;
+            if (x >= 4 && x < w - 4 && y >= 4 && y < h - 4) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
+          // Coarse 16-bin chromaticity signature for scene-change reset detection
+          const rgBin = Math.min(3, Math.floor((r / Math.max(1, r + g + b)) * 8));
+          const gbBin = Math.min(3, Math.floor((g / Math.max(1, r + g + b)) * 8));
+          hist[rgBin * 4 + gbBin] += 1;
+        }
+      }
+      const totalPx = w * h;
+      for (let k = 0; k < 16; k++) hist[k] /= totalPx;
+      const brightness = lumSum / totalPx;
+      const clipRatio = clipCount / totalPx;
+      const coveragePct = (leafPixels / totalPx) * 100;
+
+      // Center ROI Laplacian sharpness
       let lapSum = 0;
       let lapSq = 0;
       let nCenter = 0;
-      for (let y = 16; y < h - 16; y++) {
-        for (let x = 20; x < w - 20; x++) {
+      for (let y = 14; y < h - 14; y++) {
+        for (let x = 18; x < w - 18; x++) {
           const idx = y * w + x;
           const lap = Math.abs(4 * gray[idx] - gray[idx - 1] - gray[idx + 1] - gray[idx - w] - gray[idx + w]);
           lapSum += lap;
@@ -619,31 +695,103 @@ export default function App() {
       const meanLap = lapSum / Math.max(1, nCenter);
       const sharpness = lapSq / Math.max(1, nCenter) - meanLap * meanLap;
 
-      let hint = 'Clear frame — ready to capture.';
+      const hasBox = maxX > minX + 8 && maxY > minY + 8 && coveragePct >= 6.0;
+      const leafBox = hasBox
+        ? {
+            x: Math.max(0.03, minX / w),
+            y: Math.max(0.03, minY / h),
+            w: Math.min(0.94, (maxX - minX) / w),
+            h: Math.min(0.94, (maxY - minY) / h),
+          }
+        : null;
+
+      let stage = 'cameraStageLeafFound';
+      let hint = 'Leaf focused cleanly — tap Scan Leaf.';
       let ready = true;
-      if (brightness < 45) {
+      if (brightness < 42) {
+        stage = 'cameraStageSearch';
         hint = 'Improve lighting — scene is too dark.';
         ready = false;
-      } else if (brightness > 235) {
+      } else if (brightness > 234 || clipRatio > 0.22) {
+        stage = 'cameraStageSearch';
         hint = 'Reduce harsh glare or direct sunlight reflection.';
         ready = false;
-      } else if (sharpness < 65) {
-        hint = 'Hold your camera steady — move closer for sharp focus.';
+      } else if (!hasBox || coveragePct < 6.0) {
+        stage = 'cameraStageSearch';
+        hint = 'Position the leaf inside the scanning box.';
         ready = false;
-      } else if (meanLap < 5.5) {
-        hint = 'Keep the leaf or plant inside the frame.';
+      } else if (sharpness < 55) {
+        stage = 'cameraStageLeafFound';
+        hint = 'Hold camera steady — wait for autofocus or move slightly back.';
+        ready = false;
+      } else if (coveragePct < 11.0) {
+        stage = 'cameraStageLeafFound';
+        hint = 'Move closer to the leaf for lesion detail.';
         ready = false;
       }
-      return { ready, hint, brightness: Math.round(brightness), sharpness: Math.round(sharpness) };
+
+      return {
+        ready,
+        stage,
+        hint,
+        brightness: Math.round(brightness),
+        sharpness: Math.round(sharpness),
+        leafDetected: hasBox,
+        leafBox,
+        coveragePct: Math.round(coveragePct),
+        resolution: `${vw}x${vh}`,
+        hist,
+      };
     } catch {
       return null;
     }
   };
 
-  // Start Webcam with ideal facingMode for crop inspection
+  const cosineSimilarityHist = (a, b) => {
+    if (!a || !b || a.length !== b.length) return 1;
+    let dot = 0, na = 0, nb = 0;
+    for (let i = 0; i < a.length; i++) {
+      dot += a[i] * b[i];
+      na += a[i] * a[i];
+      nb += b[i] * b[i];
+    }
+    const denom = Math.sqrt(na) * Math.sqrt(nb);
+    return denom > 0 ? dot / denom : 1;
+  };
+
+  const encodeVideoCropBlob = (video, maxDim = 1280, quality = 0.92) =>
+    new Promise((resolve) => {
+      try {
+        const { sx, sy, sw, sh } = getVisibleVideoCrop(video);
+        const scale = Math.max(sw, sh) > maxDim ? maxDim / Math.max(sw, sh) : 1;
+        const tw = Math.max(1, Math.round(sw * scale));
+        const th = Math.max(1, Math.round(sh * scale));
+        const canvas = canvasRef.current || document.createElement('canvas');
+        canvas.width = tw;
+        canvas.height = th;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(video, sx, sy, sw, sh, 0, 0, tw, th);
+        canvas.toBlob((blob) => resolve(blob || null), 'image/jpeg', quality);
+      } catch {
+        resolve(null);
+      }
+    });
+
+  // Start Webcam preferring 1080p rear lens + continuous autofocus/exposure when supported
   const startCamera = async (facing = cameraFacingMode) => {
     setCameraError('');
     setCapturedShot(null);
+    setBurstProgress(null);
+    setIsBurstCapturing(false);
+    setCameraQuality((prev) => ({
+      ...prev,
+      ready: false,
+      stage: 'cameraStageInit',
+      hint: t('cameraStageInit', 'Initializing camera...'),
+      leafDetected: false,
+      leafBox: null,
+    }));
+
     if (typeof window !== 'undefined' && !window.isSecureContext && !['localhost', '127.0.0.1'].includes(window.location.hostname)) {
       setCameraError('Live camera requires an HTTPS connection. Please open via HTTPS or upload an image file.');
       setIsCameraActive(false);
@@ -661,15 +809,42 @@ export default function App() {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: facing },
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
-        }
+          width: { ideal: 1920, min: 640 },
+          height: { ideal: 1080, min: 480 },
+        },
+        audio: false,
       });
       streamRef.current = stream;
+      const track = stream.getVideoTracks?.()[0];
+      let resLabel = '';
+      if (track) {
+        try {
+          const caps = track.getCapabilities ? track.getCapabilities() : {};
+          const adv = {};
+          if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) adv.focusMode = 'continuous';
+          if (Array.isArray(caps.exposureMode) && caps.exposureMode.includes('continuous')) adv.exposureMode = 'continuous';
+          if (Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes('continuous')) adv.whiteBalanceMode = 'continuous';
+          if (Object.keys(adv).length > 0 && track.applyConstraints) {
+            await track.applyConstraints({ advanced: [adv] }).catch(() => {});
+          }
+          const settings = track.getSettings ? track.getSettings() : {};
+          if (settings.width && settings.height) {
+            resLabel = `${settings.width}x${settings.height}`;
+          }
+        } catch {
+          // Hardware constraint tuning is best-effort across browsers
+        }
+      }
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
       setIsCameraActive(true);
+      setCameraQuality((prev) => ({
+        ...prev,
+        stage: 'cameraStageSearch',
+        hint: t('cameraStageSearch', 'Searching for leaf...'),
+        resolution: resLabel || prev.resolution,
+      }));
     } catch (err) {
       console.error("Camera access failed", err);
       const name = err?.name || '';
@@ -691,8 +866,10 @@ export default function App() {
     startCamera(nextMode);
   };
 
-  // Stop Webcam
+  // Stop Webcam cleanly (cancels any active burst loop and releases hardware track)
   const stopCamera = () => {
+    burstAbortRef.current = true;
+    setIsBurstCapturing(false);
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -704,24 +881,25 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (activeTab === 'camera' && !capturedShot) {
+    if (activeTab === 'camera' && currentView === 'studio' && !capturedShot) {
       startCamera(cameraFacingMode);
     } else {
       stopCamera();
     }
     return () => stopCamera();
-  }, [activeTab]);
+  }, [activeTab, currentView]);
 
   useEffect(() => {
-    if (activeTab !== 'camera' || !isCameraActive || capturedShot) return undefined;
+    if (activeTab !== 'camera' || currentView !== 'studio' || !isCameraActive || capturedShot || isBurstCapturing) return undefined;
     const timer = setInterval(() => {
       const q = evaluateVideoFrameQuality(videoRef.current);
       if (q) setCameraQuality(q);
-    }, 650);
+    }, 550);
     return () => clearInterval(timer);
-  }, [activeTab, isCameraActive, capturedShot]);
+  }, [activeTab, currentView, isCameraActive, capturedShot, isBurstCapturing]);
 
   const cancelPendingAnalysis = (reason) => {
+    burstAbortRef.current = true;
     if (analyzeAbortRef.current) {
       analyzeAbortRef.current.abort();
       analyzeAbortRef.current = null;
@@ -733,53 +911,129 @@ export default function App() {
     setIsLoading(false);
   };
 
-  // Capture Snapshot from Camera -> show crisp Retake/Submit preview without auto-streaming frames
-  const captureSnapshot = () => {
-    setActivePresetKey(null);
-    if (!videoRef.current) return;
+  // Smart Multi-Frame Burst Capture: collects 3-5 clearest consistent frames, rejects blur, submits immediately
+  const captureSnapshot = async () => {
+    if (!videoRef.current || isBurstCapturing || isLoading) return;
     const video = videoRef.current;
-    const canvas = canvasRef.current || document.createElement('canvas');
-    canvas.width = video.videoWidth || 640;
-    canvas.height = video.videoHeight || 480;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const frameMetrics = evaluateVideoFrameQuality(video) || cameraQuality;
+    setActivePresetKey(null);
+    cancelPendingAnalysis('camera_burst_scan');
+    burstAbortRef.current = false;
+    setIsBurstCapturing(true);
+    setBurstProgress({ captured: 0, total: 5, rejected: 0, stage: t('cameraStageQuality', 'Checking image quality...') });
 
-    cancelPendingAnalysis('camera_snapshot');
-    canvas.toBlob((blob) => {
-      if (!blob) return;
-      const snapFile = new File([blob], `camera-snapshot-${Date.now()}.jpg`, {
-        type: 'image/jpeg',
-        lastModified: Date.now()
+    const candidates = [];
+    let rejectedCount = 0;
+    let anchorHist = null;
+
+    for (let step = 0; step < 6; step++) {
+      if (burstAbortRef.current || !videoRef.current || activeTab !== 'camera') break;
+      const metrics = evaluateVideoFrameQuality(video);
+      if (!metrics) break;
+
+      const isTooBlurryOrBad = metrics.sharpness < 42 || metrics.brightness < 35 || metrics.brightness > 238;
+      if (isTooBlurryOrBad) {
+        rejectedCount++;
+      } else {
+        // Scene-change stabilization reset if camera swung to a new plant mid-burst
+        if (anchorHist && cosineSimilarityHist(anchorHist, metrics.hist) < 0.72) {
+          candidates.length = 0;
+          anchorHist = metrics.hist;
+        }
+        if (!anchorHist) anchorHist = metrics.hist;
+        const maxDim = candidates.length === 0 ? 1280 : 960;
+        const blob = await encodeVideoCropBlob(video, maxDim, 0.92);
+        if (blob) {
+          candidates.push({ blob, metrics });
+        }
+      }
+
+      setBurstProgress({
+        captured: candidates.length,
+        total: 5,
+        rejected: rejectedCount,
+        stage: t('cameraStageQuality', 'Checking image quality...'),
       });
-      const snapUrl = URL.createObjectURL(snapFile);
-      stopCamera();
-      setCapturedShot({ file: snapFile, url: snapUrl, metrics: frameMetrics });
-      showToast(t('snapshotSuccess'));
-    }, 'image/jpeg', 0.90);
-  };
+      if (candidates.length >= 5) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
 
-  const handleRetakeSnapshot = () => {
-    setCapturedShot(null);
-    startCamera(cameraFacingMode);
-  };
+    if (burstAbortRef.current || activeTab !== 'camera') {
+      setIsBurstCapturing(false);
+      setBurstProgress(null);
+      return;
+    }
 
-  const handleSubmitCapturedShot = () => {
-    if (!capturedShot?.file) return;
-    const snapFile = capturedShot.file;
+    // Fallback to single sharpest current frame if strict burst gate kept none
+    if (candidates.length === 0 && videoRef.current) {
+      const fallbackMetrics = evaluateVideoFrameQuality(video) || cameraQuality;
+      const fallbackBlob = await encodeVideoCropBlob(video, 1280, 0.92);
+      if (fallbackBlob) {
+        candidates.push({ blob: fallbackBlob, metrics: fallbackMetrics });
+      }
+    }
+
+    setIsBurstCapturing(false);
+    setBurstProgress(null);
+
+    if (candidates.length === 0) {
+      showToast('Unable to capture a clear frame — hold steady under even lighting.');
+      return;
+    }
+
+    candidates.sort((a, b) => {
+      if ((b.metrics.ready ? 1 : 0) !== (a.metrics.ready ? 1 : 0)) {
+        return (b.metrics.ready ? 1 : 0) - (a.metrics.ready ? 1 : 0);
+      }
+      return (b.metrics.sharpness || 0) - (a.metrics.sharpness || 0);
+    });
+
+    const ts = Date.now();
+    const burstFiles = candidates.slice(0, 5).map(
+      (c, i) =>
+        new File([c.blob], `camera-burst-${ts}-${i}.jpg`, {
+          type: 'image/jpeg',
+          lastModified: ts + i,
+        })
+    );
+    const primaryFile = burstFiles[0];
+    const primaryUrl = URL.createObjectURL(primaryFile);
+    const bestMetrics = candidates[0].metrics;
+
+    stopCamera();
+    lastBurstFilesRef.current = burstFiles;
     uploadSeqRef.current += 1;
-    lastFileSignatureRef.current = `snapshot:${snapFile.size}:${snapFile.lastModified}`;
-    setSelectedFile(snapFile);
-    setPreviewUrl(capturedShot.url);
-    setCapturedShot(null);
+    lastFileSignatureRef.current = `burst:${primaryFile.size}:${primaryFile.lastModified}`;
+    setCapturedShot({
+      file: primaryFile,
+      url: primaryUrl,
+      metrics: bestMetrics,
+      frameCount: burstFiles.length,
+      rejectedCount,
+    });
+    setSelectedFile(primaryFile);
+    setPreviewUrl(primaryUrl);
     setDiagnosisData(null);
     setAnalysisError(null);
     setGeminiVerification(null);
     setFieldFeedback(null);
     setExtraViews([]);
     setSelectedCrop('All');
-    setActiveTab('upload');
-    handleAnalyze(snapFile);
+    showToast(t('snapshotSuccess'));
+    handleAnalyze(primaryFile, null, burstFiles);
+  };
+
+  const handleRetakeSnapshot = () => {
+    cancelPendingAnalysis('camera_rescan');
+    lastBurstFilesRef.current = [];
+    setCapturedShot(null);
+    setDiagnosisData(null);
+    setAnalysisError(null);
+    startCamera(cameraFacingMode);
+  };
+
+  const handleSubmitCapturedShot = () => {
+    if (!capturedShot?.file) return;
+    handleAnalyze(capturedShot.file, null, lastBurstFilesRef.current);
   };
 
   // Handle Drag & Drop / Upload File and immediately trigger analysis
@@ -989,10 +1243,17 @@ export default function App() {
     setSelectedCrop('All');
   };
 
-  // Run AI Analysis with Low Latency Routing & High-Speed Profiling
-  const handleAnalyze = async (fileOverride = null, leafIdOverride = null) => {
+  // Run AI Analysis with Low Latency Routing & Unified Multi-Frame Support
+  const handleAnalyze = async (fileOverride = null, leafIdOverride = null, burstOverride = null) => {
     const targetFile = fileOverride instanceof Blob ? fileOverride : selectedFile;
     if (!targetFile) return;
+
+    const activeBurst = Array.isArray(burstOverride)
+      ? burstOverride
+      : (lastBurstFilesRef.current?.length && targetFile === lastBurstFilesRef.current[0] ? lastBurstFilesRef.current : []);
+    if (activeBurst.length === 0) {
+      lastBurstFilesRef.current = [];
+    }
 
     cancelPendingAnalysis('new_analyze_clicked');
     const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -1029,9 +1290,19 @@ export default function App() {
       selectedCrop
     });
 
-    // Prepare multipart form data with primary image, optional same-specimen views, and request_id
+    // Prepare multipart form data with primary image, optional camera burst frames, and request_id
     const formData = new FormData();
     formData.append('file', targetFile, targetFile.name || 'leaf.jpg');
+    if (activeBurst.length > 0) {
+      formData.append('capture_mode', 'live_camera');
+      activeBurst.forEach((bf, idx) => {
+        if (bf instanceof Blob) {
+          formData.append('frames', bf, bf.name || `camera-burst-${idx}.jpg`);
+        }
+      });
+    } else {
+      formData.append('capture_mode', 'upload');
+    }
     extraViews.forEach((ev) => {
       if (ev.file) {
         formData.append('extra_files', ev.file, ev.file.name || `${ev.organ}.jpg`);
@@ -1370,16 +1641,45 @@ export default function App() {
   const handleCopySummary = () => {
     if (!diagnosisData) return;
     const d = diagnosisData;
+    const plantName = d.crop || d.plant?.name || 'Uncertain Plant';
+    const plantSci = d.plant?.scientific_name && !['Unconfirmed', 'N/A'].includes(d.plant.scientific_name)
+      ? d.plant.scientific_name
+      : null;
+    const diagPerformed = d.diagnosis_performed !== false && d.status !== 'unsupported_species' && d.status !== 'uncertain';
+    const confStr = d.confidence != null
+      ? `${d.confidence}%`
+      : (d.botanical_host?.confidence_percent != null ? `${d.botanical_host.confidence_percent}% (Species ID)` : 'N/A (Diagnosis Unconfirmed)');
+    const areaStr = d.affected_area_pct != null ? `${d.affected_area_pct}%` : 'N/A';
+
+    if (!diagPerformed || ['uncertain','invalid_image'].includes(d.identification_status) ||
+        ['uncertain','unconfirmed','unsupported'].includes(d.disease_status) || !d.disease || d.manualPlantName) {
+      const name = d.manualPlantName?.trim() ? d.manualPlantName.trim() + ' (entered by user)' : plantName;
+      const lines = ['FLORASCAN AI LEAF OBSERVATION', 'Plant: ' + name + (plantSci ? ` (${plantSci})` : ''),
+        'Diagnosis: Unconfirmed (Pathogen Classification Unavailable)'];
+      const obsText = d.visual_analysis?.visible_characteristics || d.description;
+      if (obsText && !diagPerformed) lines.push('Visual Observation: ' + obsText);
+      lines.push('Estimated visible damage: ' + areaStr);
+      if (d.unsupported && d.capabilities?.disease_identification === false && plantName !== 'Uncertain Plant') {
+        lines.push(`Scope Note: Offline disease model has species-only coverage for ${plantName} (no disease-labelled training images yet).`);
+      } else if (/^mango$/i.test(d.manualPlantName?.trim() || plantName)) {
+        lines.push('Scope Note: The local model has no disease-labelled Mango training images.');
+      }
+      lines.push('Next Step: Photograph both sides of the leaf and branch, and consult an agronomist before applying pesticides.');
+      return navigator.clipboard.writeText(lines.join('\n')).then(() => showToast(t('toastCopiedToClipboard')))
+        .catch(() => showToast('Could not copy the scan summary.'));
+    }
+
     let text = `FLORASCAN AI AGRONOMIC PRESCRIPTION\n`;
-    text += `Diagnosis: ${d.disease} (${d.scientific_name})\n`;
-    text += `Confidence: ${d.confidence}% | Lesion Area: ${d.affected_area_pct}%\n`;
-    text += `Chemical Strategy: ${d.chemical_overview}\n\n`;
-    if (d.active_ingredients) {
+    text += `Plant: ${plantName}${plantSci ? ` (${plantSci})` : ''}\n`;
+    text += `Diagnosis: ${d.disease}${d.scientific_name && d.scientific_name !== 'Unconfirmed' ? ` (${d.scientific_name})` : ''}\n`;
+    text += `Confidence: ${confStr} | Lesion Area: ${areaStr}\n`;
+    text += `Chemical Strategy: ${d.chemical_overview || 'Consult a local agronomist before chemical spraying.'}\n\n`;
+    if (d.chemical_treatments_allowed && Array.isArray(d.active_ingredients)) {
       d.active_ingredients.forEach((c) => {
         text += `- ${c.name} [${c.type} / ${c.frac_group}]: Dilution: ${c.dosage_knapsack} | Broadcast: ${c.dosage_broadcast} | PHI: ${c.phi} | REI: ${c.rei}\n`;
       });
     }
-    text += `\nTank Mix: ${d.tank_mix}\n`;
+    text += `\nTank Mix: ${d.tank_mix || 'N/A'}\n`;
     navigator.clipboard.writeText(text);
     showToast(t('toastCopiedToClipboard'));
   };
@@ -1521,30 +1821,52 @@ export default function App() {
                   <>
                     <div className="relative aspect-[3/4] sm:aspect-video rounded-2xl bg-black overflow-hidden border-2 border-emerald-500/70 flex items-center justify-center max-h-[60vh] sm:max-h-none shadow-inner">
                       <img src={capturedShot.url} alt="Captured plant specimen preview" className="w-full h-full object-contain" />
+                      <div className="absolute top-3 left-3 flex flex-wrap gap-1.5">
+                        <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-slate-900/85 text-emerald-300 border border-emerald-500/40 backdrop-blur-md">
+                          {isLoading
+                            ? (loadingElapsed < 2
+                                ? t('cameraStageSpecies', 'Identifying plant species...')
+                                : loadingElapsed < 5
+                                  ? t('cameraStageDisease', 'Analyzing foliar disease...')
+                                  : t('cameraStageSeverity', 'Calculating lesion severity...'))
+                            : (diagnosisData
+                                ? t('cameraStageComplete', 'Analysis completed')
+                                : `${capturedShot.frameCount || 1} crisp frame${(capturedShot.frameCount || 1) > 1 ? 's' : ''} locked`)}
+                        </span>
+                        {capturedShot.metrics?.resolution && (
+                          <span className="text-[10px] font-mono px-2 py-1 rounded-full bg-black/70 text-slate-200 border border-white/15">
+                            {capturedShot.metrics.resolution}
+                          </span>
+                        )}
+                      </div>
                       <span className={`absolute bottom-3 left-3 right-3 text-center text-[11px] font-bold px-3 py-1.5 rounded-lg backdrop-blur-md ${
                         capturedShot.metrics?.ready
                           ? 'bg-emerald-950/85 text-emerald-300 border border-emerald-500/40'
                           : 'bg-amber-950/90 text-amber-200 border border-amber-500/40'
                       }`}>
-                        {capturedShot.metrics?.ready ? 'Captured clearly — ready for analysis.' : `Quality hint: ${capturedShot.metrics?.hint}`}
+                        {capturedShot.metrics?.ready
+                          ? `Best sharp frame selected (${capturedShot.frameCount || 1} captured${capturedShot.rejectedCount ? `, ${capturedShot.rejectedCount} blurry skipped` : ''}).`
+                          : `Quality hint: ${capturedShot.metrics?.hint}`}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2.5">
                       <button
                         type="button"
                         onClick={handleRetakeSnapshot}
-                        className="min-h-[48px] py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-sm flex items-center justify-center gap-2 border border-slate-300 dark:border-slate-600 cursor-pointer"
+                        disabled={isLoading}
+                        className="min-h-[48px] py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-100 font-bold text-sm flex items-center justify-center gap-2 border border-slate-300 dark:border-slate-600 cursor-pointer"
                       >
                         <RotateCcw className="w-4 h-4" />
-                        <span>Retake Photo</span>
+                        <span>{t('cameraRescanBtn', 'Rescan Leaf')}</span>
                       </button>
                       <button
                         type="button"
                         onClick={handleSubmitCapturedShot}
-                        className="min-h-[48px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 cursor-pointer"
+                        disabled={isLoading}
+                        className="min-h-[48px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 cursor-pointer"
                       >
                         <Play className="w-4 h-4 fill-current" />
-                        <span>Analyze Capture</span>
+                        <span>{isLoading ? appT.analyzing : 'Re-Analyze Burst'}</span>
                       </button>
                     </div>
                   </>
@@ -1559,19 +1881,58 @@ export default function App() {
                         className="w-full h-full object-cover"
                       />
 
-                      {/* Camera Reticle Target Overlay & Real-Time Local Guidance */}
-                      <div className="absolute inset-0 pointer-events-none border-2 border-dashed border-emerald-400/50 m-4 sm:m-6 rounded-xl flex flex-col items-center justify-between py-2.5 px-2">
-                        <span className="text-[10px] font-mono uppercase tracking-widest text-emerald-400/90 bg-black/55 px-2 py-0.5 rounded backdrop-blur-xs">
-                          {appT.cameraReticle}
-                        </span>
-                        {isCameraActive && (
-                          <span className={`text-[11px] font-bold px-3 py-1 rounded-full backdrop-blur-md shadow ${
+                      {/* Real-time Leaf Bounding Box Visualizer */}
+                      {isCameraActive && cameraQuality.leafBox && (
+                        <div
+                          className={`absolute pointer-events-none rounded-lg border-2 transition-all duration-200 ${
                             cameraQuality.ready
-                              ? 'bg-emerald-950/85 text-emerald-300 border border-emerald-500/40'
-                              : 'bg-amber-950/90 text-amber-200 border border-amber-500/40'
+                              ? 'border-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.45)]'
+                              : 'border-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+                          }`}
+                          style={{
+                            left: `${(cameraQuality.leafBox.x * 100).toFixed(1)}%`,
+                            top: `${(cameraQuality.leafBox.y * 100).toFixed(1)}%`,
+                            width: `${(cameraQuality.leafBox.w * 100).toFixed(1)}%`,
+                            height: `${(cameraQuality.leafBox.h * 100).toFixed(1)}%`,
+                          }}
+                        >
+                          <span className={`absolute -top-5 left-0 text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                            cameraQuality.ready ? 'bg-emerald-500 text-slate-950' : 'bg-amber-400 text-slate-950'
                           }`}>
-                            {cameraQuality.hint}
+                            {t('cameraStageLeafFound', 'Leaf detected')} · {cameraQuality.coveragePct}%
                           </span>
+                        </div>
+                      )}
+
+                      {/* Camera Reticle Target Overlay & Genuine Stage Guidance */}
+                      <div className="absolute inset-0 pointer-events-none border-2 border-dashed border-emerald-400/50 m-4 sm:m-6 rounded-xl flex flex-col items-center justify-between py-2.5 px-2">
+                        <div className="flex items-center gap-1.5 flex-wrap justify-center">
+                          <span className="text-[10px] font-mono uppercase tracking-widest text-emerald-400/95 bg-black/65 px-2 py-0.5 rounded backdrop-blur-xs">
+                            {isBurstCapturing
+                              ? (burstProgress?.stage || t('cameraStageQuality', 'Checking image quality...'))
+                              : (isCameraActive ? t(cameraQuality.stage || 'cameraStageSearch', appT.cameraReticle) : t('cameraStageInit', 'Initializing camera...'))}
+                          </span>
+                          {cameraQuality.resolution && (
+                            <span className="text-[9px] font-mono text-slate-200 bg-black/65 px-1.5 py-0.5 rounded">
+                              {cameraQuality.resolution}
+                            </span>
+                          )}
+                        </div>
+                        {isCameraActive && (
+                          <div className="flex flex-col items-center gap-1.5">
+                            {isBurstCapturing && burstProgress && (
+                              <span className="text-[11px] font-bold px-3 py-1 rounded-full bg-emerald-600/90 text-white border border-emerald-300/60 shadow">
+                                Smart Burst: {burstProgress.captured}/{burstProgress.total} verified frames
+                              </span>
+                            )}
+                            <span className={`text-[11px] font-bold px-3 py-1 rounded-full backdrop-blur-md shadow ${
+                              cameraQuality.ready
+                                ? 'bg-emerald-950/85 text-emerald-300 border border-emerald-500/40'
+                                : 'bg-amber-950/90 text-amber-200 border border-amber-500/40'
+                            }`}>
+                              {cameraQuality.hint}
+                            </span>
+                          </div>
                         )}
                       </div>
 
@@ -1579,7 +1940,8 @@ export default function App() {
                       <button
                         type="button"
                         onClick={toggleCameraFacing}
-                        className="absolute top-3 right-3 min-w-[44px] min-h-[44px] p-2.5 rounded-full bg-slate-900/80 hover:bg-slate-900 text-white border border-white/20 shadow-xl backdrop-blur-md active:scale-95 transition-transform flex items-center justify-center gap-1.5 cursor-pointer z-10"
+                        disabled={isBurstCapturing}
+                        className="absolute top-3 right-3 min-w-[44px] min-h-[44px] p-2.5 rounded-full bg-slate-900/80 hover:bg-slate-900 disabled:opacity-50 text-white border border-white/20 shadow-xl backdrop-blur-md active:scale-95 transition-transform flex items-center justify-center gap-1.5 cursor-pointer z-10"
                         title={t('cameraFlip')}
                         aria-label={t('cameraFlip')}
                       >
@@ -1612,15 +1974,15 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Primary Snapshot Capture Button */}
+                    {/* Primary Multi-Frame Smart Burst Scan Button */}
                     <button
                       type="button"
-                      disabled={!isCameraActive}
+                      disabled={!isCameraActive || isBurstCapturing || isLoading}
                       onClick={captureSnapshot}
                       className="w-full min-h-[48px] py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 active:scale-95 transition-all cursor-pointer"
                     >
                       <Camera className="w-5 h-5" />
-                      <span>{appT.snapBtn}</span>
+                      <span>{isBurstCapturing ? t('cameraStageQuality', 'Checking image quality...') : t('cameraScanBurstBtn', appT.snapBtn)}</span>
                     </button>
                   </>
                 )}
@@ -2082,7 +2444,11 @@ export default function App() {
 
                 <div className="text-center space-y-1">
                   <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                    {t('loadingAnalyzingFoliar')}
+                    {loadingElapsed < 2
+                      ? t('cameraStageSpecies', t('loadingAnalyzingFoliar'))
+                      : loadingElapsed < 5
+                        ? t('cameraStageDisease', t('loadingAnalyzingFoliar'))
+                        : t('cameraStageSeverity', t('loadingAnalyzingFoliar'))}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {t('loadingEvaluatingHSV')}
@@ -2161,6 +2527,23 @@ export default function App() {
                   </div>
                 )}
                 
+                {/* Multi-Frame Live Camera Stabilization Summary Banner */}
+                {diagnosisData?.multi_frame?.enabled && (
+                  <div className="px-3.5 py-2 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-700/70 flex items-center justify-between flex-wrap gap-2 text-xs text-emerald-900 dark:text-emerald-200">
+                    <span className="font-bold flex items-center gap-1.5">
+                      <Camera className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>
+                        Live Camera Multi-Frame Stabilized ({diagnosisData.multi_frame.scene_consistent_frames}/{diagnosisData.multi_frame.frames_received} frames aggregated)
+                      </span>
+                    </span>
+                    <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                      {diagnosisData.multi_frame.frames_rejected_blur_or_exposure > 0
+                        ? `${diagnosisData.multi_frame.frames_rejected_blur_or_exposure} blurry dropped`
+                        : `Peak sharpness ${diagnosisData.multi_frame.best_frame_laplacian ?? ''}`}
+                    </span>
+                  </div>
+                )}
+
                 {/* Non-Plant Warning */}
                 {(diagnosisData.status === 'non_plant' || diagnosisData.visual_analysis?.plant_detected === 'no') && (
                   <div className="p-4 sm:p-5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/40 border-2 border-amber-400 dark:border-amber-600 text-amber-950 dark:text-amber-100 space-y-3 shadow-md">
@@ -2220,6 +2603,8 @@ export default function App() {
                           ? 'Plant identified — upload a close-up leaf image to run disease diagnosis.'
                           : diagnosisData.status === 'identification_only' || diagnosisData.status === 'unsupported_species'
                           ? 'Visible symptoms were analyzed, but a reliable disease classification is not available for this plant species.'
+                          : diagnosisData.identification_status && !['uncertain', 'invalid_image'].includes(diagnosisData.identification_status)
+                          ? `${getLocalizedCropName(diagnosisData.plant?.name || diagnosisData.crop, language)} identified — disease diagnosis could not be confirmed reliably.`
                           : 'Plant identification is uncertain — partial visual & symptom report generated below.'}
                       </span>
                     </div>
@@ -2241,8 +2626,13 @@ export default function App() {
                     ? diagnosisData.resolved_species
                     : (diagnosisData.species_resolution?.resolved_species_profile || null);
                   const idStat = diagnosisData.identification_status || diagnosisData.species_resolution?.status || diagnosisData.status;
+                  const knownPlantName = srProf?.common_name || (
+                    diagnosisData.plant?.name && !['Uncertain Plant', 'No Plant Detected', 'Unknown'].includes(diagnosisData.plant.name)
+                      ? diagnosisData.plant.name
+                      : null
+                  );
                   const isUncertainSpecies = (
-                    (idStat === 'uncertain' || diagnosisData.status === 'uncertain' || (diagnosisData.requires_manual_verification && !srProf))
+                    (idStat === 'uncertain' || (!knownPlantName && diagnosisData.status === 'uncertain') || (diagnosisData.requires_manual_verification && !knownPlantName))
                     && diagnosisData.status !== 'non_plant'
                     && idStat !== 'invalid_image'
                   );
@@ -2259,6 +2649,17 @@ export default function App() {
                   if (isUncertainSpecies) {
                     return (
                       <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-50 via-white to-slate-50 dark:from-amber-950/30 dark:via-slate-900 dark:to-slate-850 border-2 border-amber-300 dark:border-amber-700/70 space-y-4 shadow-xs">
+                        <label className="block font-semibold">
+                          {diagnosisData.manualPlantName ? 'Plant (entered by you)' : 'Know the plant? Enter it for the copied summary'}
+                          <input className="mt-2 block w-full rounded-lg border p-2 text-slate-900 bg-white"
+                            placeholder="Plant name" maxLength={60} value={diagnosisData.manualPlantName || ''}
+                            onChange={e => {
+                              const name = e.target.value;
+                              setDiagnosisData(prev => prev ? {...prev, manualPlantName: name} : prev);
+                            }} />
+                        </label>
+                        {diagnosisData.manualPlantName?.trim().toLowerCase() === 'mango' &&
+                          <p>The local model has no disease-labelled Mango images. The cause of the spots remains unconfirmed.</p>}
                         <div className="flex items-start justify-between flex-wrap gap-3">
                           <div className="space-y-1">
                             <div className="flex items-center gap-2 flex-wrap">
@@ -2429,6 +2830,11 @@ export default function App() {
                             ? getLocalizedDiseaseName(diagnosisData.disease, language)
                             : getLocalizedCropName(canonicalCommon, language)}
                         </h3>
+                        {!isDiagnosticReportEligible(diagnosisData) && diagnosisData.status === 'uncertain' && (
+                          <p className="text-xs sm:text-sm font-bold text-amber-700 dark:text-amber-400 mt-0.5">
+                            Diagnosis: Unconfirmed (Visual Observations Listed Separately Below)
+                          </p>
+                        )}
                         <p className="text-xs sm:text-sm italic font-medium text-slate-500 dark:text-slate-400 mt-0.5">
                           {isDiagnosticReportEligible(diagnosisData)
                             ? (diagnosisData.scientific_name || canonicalSci)
@@ -2727,14 +3133,16 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Disease Description */}
-                {/* Disease Description */}
+                {/* Disease Description vs Visual Observation (strictly separated) */}
                 <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-1.5">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                    <span>📖</span> Disease Description
+                    <span>{isDiagnosticReportEligible(diagnosisData) ? '📖' : '👁️'}</span>{' '}
+                    {isDiagnosticReportEligible(diagnosisData) ? 'Disease Description' : 'Visual Leaf & Symptom Observation (Not a Confirmed Diagnosis)'}
                   </h4>
                   <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-medium">
-                    {diagnosisData.diagnosis_description || diagnosisData.description || 'Information unavailable'}
+                    {isDiagnosticReportEligible(diagnosisData)
+                      ? (diagnosisData.diagnosis_description || diagnosisData.description || 'Information unavailable')
+                      : (diagnosisData.visual_analysis?.visible_characteristics || diagnosisData.description || 'Visual observation unavailable')}
                   </p>
                   {Array.isArray(diagnosisData.disease_candidates) && diagnosisData.disease_candidates.length > 1 && (
                     <div className="pt-1.5 flex flex-wrap gap-1.5 text-[11px]">
@@ -2999,7 +3407,11 @@ export default function App() {
                   <div className="p-4 rounded-xl bg-slate-100 dark:bg-slate-850 border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 space-y-2">
                     <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
                       <span className="text-base">🛡️</span>
-                      <span>{t('chemicalSuppressedTitle')}</span>
+                      <span>
+                        {diagnosisData.status !== 'uncertain' && diagnosisData.diagnosis_performed && diagnosisData.prescription_available === false
+                          ? 'Agronomic Chemical Advisory — Consult KVK / Label'
+                          : t('chemicalSuppressedTitle')}
+                      </span>
                     </div>
                     <p className="leading-relaxed">
                       {diagnosisData.chemical_notice || 'Specific chemical treatment requires verification with a qualified agricultural expert and local product-label guidance.'}

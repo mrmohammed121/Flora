@@ -14,11 +14,18 @@ import re
 import json
 import time
 import base64
-import requests
 
 
-# Reuse persistent TCP/TLS session for fast Gemini API calls
-_HTTP_SESSION = requests.Session()
+# Reuse persistent TCP/TLS session for fast Gemini API calls (lazy import keeps RSS low when unused)
+_HTTP_SESSION = None
+
+
+def _get_http_session():
+    global _HTTP_SESSION
+    if _HTTP_SESSION is None:
+        import requests
+        _HTTP_SESSION = requests.Session()
+    return _HTTP_SESSION
 
 # Verified fast Gemini endpoints ordered by lowest empirical latency
 DEFAULT_GEMINI_MODELS = [
@@ -70,7 +77,7 @@ def call_gemini_generate(
             if time.perf_counter() >= deadline:
                 break
             try:
-                res = _HTTP_SESSION.post(url, headers=headers, json=payload, timeout=req_timeout)
+                res = _get_http_session().post(url, headers=headers, json=payload, timeout=req_timeout)
                 if res.ok:
                     data = res.json()
                     candidates = data.get("candidates", [])
@@ -360,7 +367,7 @@ Note on `leaf_boxes`: Return up to 4 `[ymin, xmin, ymax, xmax]` (0-1000 scale) b
     if not isinstance(alt_exp, list):
         alt_exp = []
 
-    from species_resolver import parse_candidate_species, validate_canonical_identity
+    from species_resolver import parse_candidate_species, validate_canonical_identity, extract_catalogued_species
 
     raw_common = str(parsed.get("common_name") or parsed.get("plant_common_name") or ("N/A" if p_det == "no" else "Unknown Plant")).strip()
     raw_sci = str(parsed.get("scientific_name") or parsed.get("plant_scientific_name") or ("N/A" if p_det == "no" else "Unconfirmed")).strip()
@@ -401,7 +408,7 @@ Note on `leaf_boxes`: Return up to 4 `[ymin, xmin, ymax, xmax]` (0-1000 scale) b
             multi_reason = str(tax_res)
             suitable = False
 
-    # Extract suspected single-species hints from descriptive text if Vision returned high uncertainty without hard conflict
+    # Extract ONLY canonical species aliases mentioned in descriptive text (never raw prose clauses)
     suspected_cands = []
     if not is_multi and p_det == "yes":
         hint_blob = " ".join([
@@ -409,11 +416,7 @@ Note on `leaf_boxes`: Return up to 4 `[ymin, xmin, ymax, xmax]` (0-1000 scale) b
             str(parsed.get("visible_characteristics") or ""),
             " ".join(str(c) for c in poss_cond),
         ])
-        s_cands, s_multi = parse_candidate_species(hint_blob)
-        if not s_multi and len(s_cands) == 1:
-            suspected_cands = s_cands
-        elif len(s_cands) > 1:
-            suspected_cands = s_cands
+        suspected_cands = extract_catalogued_species(hint_blob)
 
     if is_multi or unc == "high" or raw_id_status == "uncertain":
         common_out = raw_common if (raw_common and not is_multi) else "Uncertain Plant"

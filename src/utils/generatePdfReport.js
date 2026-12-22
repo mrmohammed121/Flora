@@ -203,13 +203,13 @@ export async function generatePdfReport(diagnosisData, previewUrl, options = {})
   drawHeaderAndFooter(doc.internal.getNumberOfPages());
 
   // 3. VISIBLE SYMPTOMS & CAUSES
-  addSectionTitle('3. Symptoms, Visual Observations & Possible Causes');
+  addSectionTitle('3. Visual Observations, Symptoms & Possible Causes');
   const syms = Array.isArray(diagnosisData.symptoms) && diagnosisData.symptoms.length > 0
     ? diagnosisData.symptoms.join('; ')
-    : (diagnosisData.visual_symptoms?.description || diagnosisData.description || 'Not available');
-  addWrappedBlock('Observed Symptoms', syms);
+    : (diagnosisData.visual_symptoms?.description || diagnosisData.visual_analysis?.visible_characteristics || diagnosisData.description || 'Not available');
+  addWrappedBlock('Observed Symptoms / Visual Appearance', syms);
   addWrappedBlock('Causes & Differentials', Array.isArray(disInfo.causes) ? disInfo.causes.join('; ') : (diagnosisData.causes || 'Requires verification'));
-  if (diagnosisData.final_description?.summary) {
+  if (diagnosisData.diagnosis_performed !== false && diagnosisData.final_description?.summary) {
     addWrappedBlock('Diagnostic Summary', diagnosisData.final_description.summary);
   }
 
@@ -326,7 +326,7 @@ export async function generatePdfReport(diagnosisData, previewUrl, options = {})
   addWrappedBlock('Uncertainty & Limitations', diagnosisData.safety_message || diagnosisData.uncertainty?.reason || 'Single-image visual screening cannot replace laboratory pathogen culturing.');
   addWrappedBlock('Sources', (diagnosisData.sources || []).join('; ') || 'FloraScan Agronomic Advisory & ICAR/KVK Practices');
 
-  const diseaseSafe = (diagnosisData.disease || diagnosisData.crop || 'Specimen').replace(/[^a-zA-Z0-9]/g, '_');
+  const diseaseSafe = (diagnosisData.disease || diagnosisData.crop || 'Specimen').replace(/[^a-zA-Z0-9]/g, '_').slice(0, 48);
   const filename = `FloraScan_Report_${diseaseSafe}_${Date.now().toString().slice(-6)}.pdf`;
   doc.save(filename);
   return filename;

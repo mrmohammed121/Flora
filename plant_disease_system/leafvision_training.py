@@ -25,7 +25,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
-from torchvision import models
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
@@ -52,6 +51,7 @@ def assert_license_safe(arch: str, weights_path: str = None):
 def build_bsd3_backbone(arch: str, pretrained: bool = True):
     """Builds a BSD-3-Clause torchvision backbone with classifier head removed."""
     assert_license_safe(arch)
+    from torchvision import models
     if arch == "efficientnet_b0":
         weights = models.EfficientNet_B0_Weights.IMAGENET1K_V1 if pretrained else None
         net = models.efficientnet_b0(weights=weights)

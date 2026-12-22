@@ -1,0 +1,46 @@
+{
+  "config_version": "3.0.0",
+  "generated_at": "2026-12-14",
+  "hardware_snapshot": {
+    "cuda_available": false,
+    "cpu_cores": 16,
+    "system_ram_gb_total": 15.64,
+    "system_ram_gb_free_at_audit": 1.52,
+    "disk_free_gb": 51.06,
+    "recommended_training_target": "Google Colab / Kaggle GPU before promoting any v3 checkpoint"
+  },
+  "models": {
+    "model_a_leaf_detector": {
+      "output_checkpoint": "plant_disease_system/models/florascan_v3_detector.pth",
+      "status": "blocked_missing_plantdoc_bboxes",
+      "required_dataset": "PlantDoc with YOLO/VOC/COCO leaf bounding boxes",
+      "fallback_active": "OpenCV border saliency + Scharr structural leaf_detector.py"
+    },
+    "model_b_leaf_segmenter": {
+      "output_checkpoint": "plant_disease_system/models/florascan_v3_segmenter.pth",
+      "status": "blocked_missing_leaf_masks",
+      "required_dataset": "Annotated full-leaf segmentation masks (PlantSeg leaf masks or equivalent)",
+      "fallback_active": "Bounded <=200px GrabCut in leaf_segmenter.py"
+    },
+    "model_c_lesion_segmenter": {
+      "output_checkpoint": "plant_disease_system/models/florascan_v3_lesion_seg.pth",
+      "status": "blocked_missing_plantseg_masks",
+      "required_dataset": "PlantSeg disease-region segmentation masks",
+      "fallback_active": "Local-contrast + LAB chromatic lesion detector in image_preprocessing.py"
+    },
+    "model_d_species_classifier": {
+      "output_checkpoint": "plant_disease_system/models/florascan_v3_multitask.pth",
+      "status": "ready_for_gpu_training",
+      "dataset_manifest": "plant_disease_system/reports/clean_unified_splits.jsonl",
+      "num_classes": 38,
+      "train_command_gpu": "python plant_disease_system/train_v2.py --epochs-head 4 --epochs-ft 12 --batch-size 64 --out-model plant_disease_system/models/florascan_v3_multitask.pth"
+    },
+    "model_e_disease_classifier": {
+      "output_checkpoint": "plant_disease_system/models/florascan_v3_multitask.pth",
+      "status": "ready_for_gpu_training",
+      "dataset_manifest": "plant_disease_system/reports/clean_unified_splits.jsonl",
+      "num_classes": 92,
+      "note": "Shares multi-task backbone with Model D; uses ignore_index=-100 on species-only images"
+    }
+  }
+}

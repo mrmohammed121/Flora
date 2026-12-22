@@ -1,36 +1,43 @@
 {
-  "version": 2,
   "skills": {
+    "Machine Learning": {
+      "commit": "a45b8d52a36c3b445cb8b9df634bf2242d7154a2",
+      "computedHash": "a95fc17580188f8b5734879f6c97c7b7d953b42a82840ad3a6eb36b66bafff75",
+      "skillPath": "packages/autoskills/skills-registry/machine-learning/SKILL.md",
+      "source": "midudev/autoskills",
+      "sourceType": "github"
+    },
     "daisyui": {
-      "source": "saadeghi/daisyui",
       "commit": "42c76795161d81b723988e5b7848c07697abbce0",
-      "sourceType": "github",
+      "computedHash": "1585d0a690f9507ed11b0e744b56b6fdbccd8e11ae192e0b1f71814cc312c687",
       "skillPath": "skills/daisyui/SKILL.md",
-      "computedHash": "1585d0a690f9507ed11b0e744b56b6fdbccd8e11ae192e0b1f71814cc312c687"
+      "source": "saadeghi/daisyui",
+      "sourceType": "github"
     },
     "gravitas": {
-      "source": "udaysharmadev/Gravitas",
-      "sourceType": "github",
+      "computedHash": "a0743c2fa5add38f73d7006414c543589ab7c7cfee35c0844baaa984f259fec9",
       "skillPath": "skills/gravitas/SKILL.md",
-      "computedHash": "a0743c2fa5add38f73d7006414c543589ab7c7cfee35c0844baaa984f259fec9"
+      "source": "udaysharmadev/Gravitas",
+      "sourceType": "github"
     },
     "neon": {
-      "source": "neondatabase/agent-skills",
-      "sourceType": "github",
+      "computedHash": "47cee0f220b265b4af68efe2baa699cbf88897ffdd15b04afd2de60f25767ed0",
       "skillPath": "skills/neon/SKILL.md",
-      "computedHash": "47cee0f220b265b4af68efe2baa699cbf88897ffdd15b04afd2de60f25767ed0"
+      "source": "neondatabase/agent-skills",
+      "sourceType": "github"
     },
     "neon-auth": {
-      "source": "neondatabase/agent-skills",
-      "sourceType": "github",
+      "computedHash": "9ac49ee462fec6c3512f7172169225c71e6428e2243c43cc32d6f71d60a3a381",
       "skillPath": "skills/neon-auth/SKILL.md",
-      "computedHash": "9ac49ee462fec6c3512f7172169225c71e6428e2243c43cc32d6f71d60a3a381"
+      "source": "neondatabase/agent-skills",
+      "sourceType": "github"
     },
     "neon-postgres": {
-      "source": "neondatabase/agent-skills",
-      "sourceType": "github",
+      "computedHash": "a4e7f4534784c4efbad4b489ec20d10b12f48389dd7d692b31c8d3ddebb14b29",
       "skillPath": "skills/neon-postgres/SKILL.md",
-      "computedHash": "a4e7f4534784c4efbad4b489ec20d10b12f48389dd7d692b31c8d3ddebb14b29"
+      "source": "neondatabase/agent-skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

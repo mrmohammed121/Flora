@@ -82,13 +82,14 @@ export default function ScanHistoryModal({
       await generatePdfReport(
         {
           disease: scan.diseaseName || scan.disease,
-          scientific_name: scan.scientificName || 'Botanical Pathogen Specimen',
-          confidence: scan.confidence,
-          affected_area_pct: scan.lesionArea,
-          severity: scan.severity,
-          status: scan.status || 'Infected',
-          chemical_overview: scan.chemicalOverview || 'Standard protective treatment schedule.',
-          tank_mix: scan.tankMix || 'Apply systemic fungicide with multi-site contact protectant.'
+          scientific_name: scan.scientificName || 'Unconfirmed',
+          confidence: scan.confidence ?? null,
+          affected_area_pct: scan.lesionArea ?? null,
+          severity: scan.severity || 'Unknown',
+          status: scan.status || 'uncertain',
+          diagnosis_performed: scan.diagnosisPerformed !== false && scan.confidence != null,
+          chemical_overview: scan.chemicalOverview || 'Consult a local agronomist — verified diagnosis required before spraying.',
+          tank_mix: scan.tankMix || 'N/A'
         },
         scan.thumbnail,
         {
@@ -289,14 +290,14 @@ export default function ScanHistoryModal({
                       <div className="bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800">
                         <span className="text-[10px] font-bold text-slate-400 block uppercase">Lesion Area</span>
                         <span className="text-sm font-black font-mono text-slate-800 dark:text-slate-200">
-                          {scan.lesionArea}%
+                          {scan.lesionArea != null ? `${scan.lesionArea}%` : 'N/A'}
                         </span>
                       </div>
 
                       <div className="bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800">
                         <span className="text-[10px] font-bold text-slate-400 block uppercase">Confidence</span>
                         <span className="text-sm font-black font-mono text-emerald-600 dark:text-emerald-400">
-                          {scan.confidence}%
+                          {scan.confidence != null ? `${scan.confidence}%` : 'N/A'}
                         </span>
                       </div>
                     </div>

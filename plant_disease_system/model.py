@@ -7,7 +7,6 @@ Provides optimal trade-off of high accuracy, rapid CPU inference (<25ms), and lo
 import os
 import torch
 import torch.nn as nn
-from torchvision import models
 
 MODEL_VERSION = "FloraScan-MobileNetV3-v1.0"
 
@@ -16,6 +15,7 @@ def build_model(num_classes: int, pretrained: bool = True, freeze_backbone: bool
     Constructs a MobileNetV3-Small network with transfer learning weights.
     Adapts the classifier head to the exact number of plant disease classes.
     """
+    from torchvision import models
     if pretrained:
         weights = models.MobileNet_V3_Small_Weights.DEFAULT
         model = models.mobilenet_v3_small(weights=weights)
@@ -69,9 +69,14 @@ def load_checkpoint(weights_path: str, device: torch.device = None):
     class_names = checkpoint.get("class_names", [])
     num_classes = checkpoint.get("num_classes", len(class_names))
 
-    model = build_model(num_classes=num_classes, pretrained=False)
-    model.load_state_dict(checkpoint["state_dict"])
-    model.to(device)
-    model.eval()
+    scripted_path = os.path.splitext(weights_path)[0] + ".scripted.pt"
+    if os.path.isfile(scripted_path):
+        model = torch.jit.load(scripted_path, map_location=device)
+        model.eval()
+    else:
+        model = build_model(num_classes=num_classes, pretrained=False)
+        model.load_state_dict(checkpoint["state_dict"])
+        model.to(device)
+        model.eval()
 
     return model, class_names, checkpoint.get("metadata", {})

@@ -1,0 +1,211 @@
+{
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 4.4915,
+      "val_loss": 4.0163,
+      "val_sp_acc": 0.5542
+    },
+    {
+      "epoch": 2,
+      "train_loss": 3.2796,
+      "val_loss": 3.781,
+      "val_sp_acc": 0.5811
+    },
+    {
+      "epoch": 3,
+      "train_loss": 2.9688,
+      "val_loss": 3.6279,
+      "val_sp_acc": 0.6089
+    },
+    {
+      "epoch": 4,
+      "train_loss": 3.2574,
+      "val_loss": 3.4726,
+      "val_sp_acc": 0.6205
+    },
+    {
+      "epoch": 5,
+      "train_loss": 2.5259,
+      "val_loss": 3.203,
+      "val_sp_acc": 0.6789
+    },
+    {
+      "epoch": 6,
+      "train_loss": 2.2038,
+      "val_loss": 3.1302,
+      "val_sp_acc": 0.6874
+    },
+    {
+      "epoch": 7,
+      "train_loss": 2.0432,
+      "val_loss": 3.0569,
+      "val_sp_acc": 0.7063
+    },
+    {
+      "epoch": 8,
+      "train_loss": 1.9485,
+      "val_loss": 2.9899,
+      "val_sp_acc": 0.7195
+    },
+    {
+      "epoch": 9,
+      "train_loss": 2.0996,
+      "val_loss": 3.0345,
+      "val_sp_acc": 0.7147
+    },
+    {
+      "epoch": 10,
+      "train_loss": 1.9153,
+      "val_loss": 2.9703,
+      "val_sp_acc": 0.7226
+    },
+    {
+      "epoch": 11,
+      "train_loss": 1.8144,
+      "val_loss": 2.9308,
+      "val_sp_acc": 0.7353
+    },
+    {
+      "epoch": 12,
+      "train_loss": 1.6922,
+      "val_loss": 2.9165,
+      "val_sp_acc": 0.7316
+    },
+    {
+      "epoch": 13,
+      "train_loss": 1.6411,
+      "val_loss": 2.895,
+      "val_sp_acc": 0.74
+    },
+    {
+      "epoch": 14,
+      "train_loss": 1.5681,
+      "val_loss": 2.8854,
+      "val_sp_acc": 0.7405
+    },
+    {
+      "epoch": 15,
+      "train_loss": 1.5001,
+      "val_loss": 2.8568,
+      "val_sp_acc": 0.7479
+    },
+    {
+      "epoch": 16,
+      "train_loss": 1.458,
+      "val_loss": 2.8563,
+      "val_sp_acc": 0.7521
+    },
+    {
+      "epoch": 17,
+      "train_loss": 1.413,
+      "val_loss": 2.8606,
+      "val_sp_acc": 0.7558
+    },
+    {
+      "epoch": 18,
+      "train_loss": 1.4,
+      "val_loss": 2.8413,
+      "val_sp_acc": 0.7532
+    },
+    {
+      "epoch": 19,
+      "train_loss": 1.3557,
+      "val_loss": 2.8211,
+      "val_sp_acc": 0.7574
+    },
+    {
+      "epoch": 20,
+      "train_loss": 1.3495,
+      "val_loss": 2.831,
+      "val_sp_acc": 0.7553
+    },
+    {
+      "epoch": 21,
+      "train_loss": 1.3277,
+      "val_loss": 2.8207,
+      "val_sp_acc": 0.7611
+    },
+    {
+      "epoch": 22,
+      "train_loss": 1.3212,
+      "val_loss": 2.8096,
+      "val_sp_acc": 0.7605
+    },
+    {
+      "epoch": 23,
+      "train_loss": 1.3149,
+      "val_loss": 2.8233,
+      "val_sp_acc": 0.7589
+    },
+    {
+      "epoch": 24,
+      "train_loss": 1.2988,
+      "val_loss": 2.8118,
+      "val_sp_acc": 0.7621
+    },
+    {
+      "epoch": 25,
+      "train_loss": 1.2932,
+      "val_loss": 2.8072,
+      "val_sp_acc": 0.7621
+    }
+  ],
+  "metrics_full_test": {
+    "species": {
+      "n": 3699,
+      "top1": 0.7626,
+      "top3": 0.9059,
+      "macro_p": 0.7186,
+      "macro_r": 0.7326,
+      "macro_f1": 0.7232
+    },
+    "disease": {
+      "n": 3601,
+      "top1": 0.6812,
+      "top3": 0.8567,
+      "macro_p": 0.6416,
+      "macro_r": 0.645,
+      "macro_f1": 0.6392
+    },
+    "health": {
+      "n": 3601,
+      "top1": 0.9192,
+      "top3": 1.0,
+      "macro_p": 0.9178,
+      "macro_r": 0.9176,
+      "macro_f1": 0.9177
+    }
+  },
+  "metrics_shared_test": {
+    "species": {
+      "n": 554,
+      "top1": 0.7383,
+      "top3": 0.8809,
+      "macro_p": 0.7355,
+      "macro_r": 0.7193,
+      "macro_f1": 0.7196
+    },
+    "disease": {
+      "n": 499,
+      "top1": 0.6954,
+      "top3": 0.8377,
+      "macro_p": 0.6277,
+      "macro_r": 0.6194,
+      "macro_f1": 0.5997
+    },
+    "health": {
+      "n": 499,
+      "top1": 0.8978,
+      "top3": 1.0,
+      "macro_p": 0.8963,
+      "macro_r": 0.8982,
+      "macro_f1": 0.8971
+    }
+  },
+  "best_epoch": 25,
+  "T_sp": 0.9169324040412903,
+  "T_dis": 0.9463993310928345,
+  "ood_threshold": 0.4882,
+  "dataset_fingerprint": "95feadfca10c4002fcb32baee770aaa063eb1b8c72781b2f188d392d5289b03b"
+}

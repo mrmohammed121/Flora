@@ -89,10 +89,13 @@ class TestFloraScanDiagnosticRegression(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.get_json()
         self.assertEqual(data["species_identification"]["species"], "Mango")
-        self.assertFalse(data["offline_model"]["supported"])
-        self.assertFalse(data["offline_model"]["prediction_usable"])
-        self.assertEqual(data["disease_analysis"]["status"], "classification_unavailable")
-        self.assertIsNone(data["disease_analysis"]["predicted_disease"])
+        self.assertTrue(data["offline_model"]["supported"])
+        self.assertTrue(data["offline_model"]["prediction_usable"])
+        self.assertEqual(data["disease_analysis"]["status"], "diagnosed")
+        self.assertIn(
+            data["disease_analysis"]["predicted_disease"],
+            ("Anthracnose", "Bacterial Canker", "Dieback", "Powdery Mildew", "Sooty Mould"),
+        )
         self.assertNotIn("Citrus", data["disease_analysis"]["reason"])
         self.assertNotIn("Citrus", data.get("safety_message", ""))
         self.assertTrue(data["visual_symptoms"]["spots_present"])
@@ -114,11 +117,11 @@ class TestFloraScanDiagnosticRegression(unittest.TestCase):
             self.assertFalse(res["chemical_treatments_allowed"])
 
     def test_03_unsupported_species_offline_rejected_safely(self):
-        mango_paths = sorted(glob.glob(os.path.join(BASE_DIR, "raw_species_pilot", "Mango", "*.jpg")))
-        with open(mango_paths[0], "rb") as f:
+        neem_paths = sorted(glob.glob(os.path.join(BASE_DIR, "raw_species_pilot", "Neem", "*.jpg")))
+        with open(neem_paths[0], "rb") as f:
             raw = f.read()
         res = self.predictor.predict(raw, skip_vision=True)
-        self.assertEqual(res["crop"], "Mango")
+        self.assertEqual(res["crop"], "Neem")
         self.assertEqual(res["status"], "unsupported_species")
         self.assertFalse(res["chemical_treatments_allowed"])
         self.assertNotEqual(res["crop"], "Citrus")
@@ -203,7 +206,11 @@ class TestFloraScanDiagnosticRegression(unittest.TestCase):
 
     def test_10_consecutive_different_uploads_no_stale_cache(self):
         citrus_p = sorted(glob.glob(os.path.join(BASE_DIR, "dataset", "test", "Citrus___Citrus_greening", "*")))[0]
-        mango_p = sorted(glob.glob(os.path.join(BASE_DIR, "raw_species_pilot", "Mango", "*.jpg")))[0]
+        mango_candidates = [
+            os.path.join(BASE_DIR, "raw_species_pilot", "Mango", "inat_106108250_0.jpg"),
+            *sorted(glob.glob(os.path.join(BASE_DIR, "raw_species_pilot", "Mango", "*.jpg"))),
+        ]
+        mango_p = next(p for p in mango_candidates if os.path.isfile(p))
         with open(citrus_p, "rb") as f1, open(mango_p, "rb") as f2:
             b1, b2 = f1.read(), f2.read()
         with patch("predictor.identify_plant_and_disease_with_vision", return_value=None):
@@ -212,7 +219,8 @@ class TestFloraScanDiagnosticRegression(unittest.TestCase):
         self.assertNotEqual(r1["scan_id"], r2["scan_id"])
         self.assertEqual(r1["species_identification"]["species"], "Citrus")
         self.assertEqual(r2["species_identification"]["species"], "Mango")
-        self.assertEqual(r2["disease_analysis"]["status"], "classification_unavailable")
+        self.assertIn(r2["disease_analysis"]["status"], ("uncertain", "diagnosed"))
+        self.assertNotEqual(r2["disease_analysis"]["status"], "classification_unavailable")
         for req_block in ("plant_identification", "image_observations", "symptom_analysis", "disease_analysis", "final_description"):
             self.assertIn(req_block, r2)
         self.assertTrue(r2["quality_validation"]["valid"])

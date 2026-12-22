@@ -1,9 +1,44 @@
-import React from 'react';
-import { MessageCircle, ArrowUp } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { MessageCircle, ArrowUp, RefreshCw } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
+import { resolvePredictionBaseUrl } from '../config/api';
 
 export default function Footer({ onOpenAbout, onOpenTeam, onOpenGuide, onGoHome, onOpenStudio }) {
   const { t } = useLanguage();
+  const [sysHealth, setSysHealth] = useState(null);
+  const [browserOnline, setBrowserOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+
+  const pollHealth = useCallback(async () => {
+    setCheckingHealth(true);
+    try {
+      const base = await resolvePredictionBaseUrl(true);
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), 8000);
+      const res = await fetch(`${base}/api/system/health?deep=1`, { signal: ctrl.signal });
+      clearTimeout(tid);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setSysHealth({ reachable: true, base, ...data });
+    } catch {
+      setSysHealth({ reachable: false });
+    } finally {
+      setCheckingHealth(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    pollHealth();
+    const id = setInterval(pollHealth, 60000);
+    const onNet = () => setBrowserOnline(navigator.onLine);
+    window.addEventListener('online', onNet);
+    window.addEventListener('offline', onNet);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener('online', onNet);
+      window.removeEventListener('offline', onNet);
+    };
+  }, [pollHealth]);
 
   const scrollToHome = () => {
     if (typeof onGoHome === 'function') {
@@ -148,8 +183,40 @@ export default function Footer({ onOpenAbout, onOpenTeam, onOpenGuide, onGoHome,
 
         </div>
 
-        {/* Bottom Sub-Footer Bar with Back to Home Button */}
-        <div className="mt-12 pt-6 border-t border-slate-200 dark:border-slate-800/80 flex items-center justify-end">
+        {/* Bottom Sub-Footer Bar with Real-Time Service Health & Back to Home Button */}
+        <div className="mt-12 pt-6 border-t border-slate-200 dark:border-slate-800/80 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium" aria-live="polite">
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${browserOnline ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800' : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${browserOnline ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+              Frontend: {browserOnline ? 'Online' : 'Offline'}
+            </span>
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${sysHealth?.reachable ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800' : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${sysHealth?.reachable ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+              Backend: {sysHealth === null ? 'Checking…' : sysHealth.reachable ? `Online (${sysHealth.backend?.port || 'API'})` : 'Offline'}
+            </span>
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${sysHealth?.database?.connected ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800' : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${sysHealth?.database?.connected ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+              DB: {sysHealth?.database?.connected ? sysHealth.database.provider : 'Disconnected'}
+            </span>
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${sysHealth?.ml_engine?.ready ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800' : sysHealth?.reachable ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800' : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${sysHealth?.ml_engine?.ready ? 'bg-emerald-500' : sysHealth?.reachable ? 'bg-amber-500' : 'bg-rose-500'}`} />
+              AI Model: {sysHealth?.ml_engine?.ready ? 'Ready' : sysHealth?.reachable ? 'Warming…' : 'Offline'}
+            </span>
+            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${sysHealth?.gemini_ai?.online ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800' : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${sysHealth?.gemini_ai?.online ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+              Gemini API: {sysHealth?.gemini_ai?.status || 'Offline'}
+            </span>
+            <button
+              type="button"
+              onClick={pollHealth}
+              disabled={checkingHealth}
+              title="Refresh service health checks"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${checkingHealth ? 'animate-spin' : ''}`} />
+              Check
+            </button>
+          </div>
           {/* Clean White Circular "Back to Home" Button */}
           <button
             type="button"

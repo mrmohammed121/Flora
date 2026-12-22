@@ -17,7 +17,6 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 import torch
-from torchvision import transforms
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "leafvision_config.json")
@@ -39,19 +38,51 @@ def get_norm_stats(preset: str = "imagenet") -> Tuple[Tuple[float, ...], Tuple[f
     return IMAGENET_MEAN, IMAGENET_STD
 
 
+class _EvalTransform:
+    """Torchvision-free equivalent of Resize(short, bicubic) -> CenterCrop -> ToTensor -> Normalize."""
+
+    def __init__(self, mean, std, resize_short: int = 256, crop_size: int = 224):
+        self.mean = torch.tensor(mean, dtype=torch.float32).view(3, 1, 1)
+        self.std = torch.tensor(std, dtype=torch.float32).view(3, 1, 1)
+        self.resize_short = int(resize_short)
+        self.crop_size = int(crop_size)
+
+    def __call__(self, img: Image.Image) -> torch.Tensor:
+        w, h = img.size
+        short, long = (w, h) if w <= h else (h, w)
+        new_short = self.resize_short
+        new_long = int(new_short * long / short)
+        new_w, new_h = (new_short, new_long) if w <= h else (new_long, new_short)
+        if (new_w, new_h) != (w, h):
+            img = img.resize((new_w, new_h), Image.Resampling.BICUBIC)
+        cw, ch = img.size
+        crop = self.crop_size
+        if crop > cw or crop > ch:
+            pad_l = (crop - cw) // 2 if crop > cw else 0
+            pad_t = (crop - ch) // 2 if crop > ch else 0
+            pad_r = (crop - cw + 1) // 2 if crop > cw else 0
+            pad_b = (crop - ch + 1) // 2 if crop > ch else 0
+            canvas = Image.new("RGB", (cw + pad_l + pad_r, ch + pad_t + pad_b), 0)
+            canvas.paste(img, (pad_l, pad_t))
+            img = canvas
+            cw, ch = img.size
+        left = int(round((cw - crop) / 2.0))
+        top = int(round((ch - crop) / 2.0))
+        img = img.crop((left, top, left + crop, top + crop))
+        arr = np.asarray(img, dtype=np.float32) / 255.0
+        tensor = torch.from_numpy(np.ascontiguousarray(arr.transpose(2, 0, 1)))
+        return (tensor - self.mean) / self.std
+
+
 def build_eval_transform(preset: str = "imagenet", resize_short: int = 256, crop_size: int = 224):
     """Standard deterministic Resize(256, bicubic) -> CenterCrop(224) evaluation pipeline."""
     mean, std = get_norm_stats(preset)
-    return transforms.Compose([
-        transforms.Resize(resize_short, interpolation=transforms.InterpolationMode.BICUBIC),
-        transforms.CenterCrop(crop_size),
-        transforms.ToTensor(),
-        transforms.Normalize(mean=mean, std=std),
-    ])
+    return _EvalTransform(mean, std, resize_short=resize_short, crop_size=crop_size)
 
 
 def build_train_transform(preset: str = "imagenet", crop_size: int = 224):
     """Symptom-preserving geometric/photometric augmentation for field leaf training."""
+    from torchvision import transforms
     mean, std = get_norm_stats(preset)
     return transforms.Compose([
         transforms.RandomResizedCrop(crop_size, scale=(0.68, 1.0), interpolation=transforms.InterpolationMode.BICUBIC),

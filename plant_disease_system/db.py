@@ -10,11 +10,13 @@ Enforces:
 """
 
 import os
+import socket
 import time
 import json
 import sqlite3
 import logging
-from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
+import urllib.request
+from urllib.parse import urlparse, parse_qs, urlencode, urlunparse, quote
 from dotenv import load_dotenv
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -27,6 +29,46 @@ SQLITE_DB_PATH = os.path.join(BASE_DIR, "krishi_sakha.db")
 
 _active_driver = None  # 'postgres' or 'sqlite'
 _pool = None
+_cached_pg_hostaddr = None
+_cached_pg_hostaddr_exp = 0.0
+
+
+def _resolve_pg_hostaddr(hostname: str):
+    """Falls back to DNS-over-HTTPS A-record lookup when local OS DNS fails to resolve *.neon.tech."""
+    global _cached_pg_hostaddr, _cached_pg_hostaddr_exp
+    if not hostname:
+        return None
+    try:
+        socket.getaddrinfo(hostname, 5432)
+        return None
+    except socket.gaierror:
+        now = time.time()
+        if _cached_pg_hostaddr and now < _cached_pg_hostaddr_exp:
+            return _cached_pg_hostaddr
+        url = f"https://dns.google/resolve?name={quote(hostname)}&type=A"
+        try:
+            with urllib.request.urlopen(url, timeout=4) as resp:
+                answers = json.loads(resp.read().decode("utf-8")).get("Answer", [])
+            for ans in answers:
+                if ans.get("type") == 1 and ans.get("data"):
+                    _cached_pg_hostaddr = ans["data"]
+                    _cached_pg_hostaddr_exp = now + 300.0
+                    return _cached_pg_hostaddr
+        except Exception:
+            return None
+    return None
+
+
+def _connect_postgres(connect_timeout: int = 8):
+    """Opens a TLS-verified psycopg connection using hostaddr fallback only if OS DNS fails."""
+    import psycopg
+    raw_url = os.getenv("DATABASE_URL")
+    conn_str = normalize_neon_url(raw_url)
+    host = urlparse(conn_str).hostname
+    hostaddr = _resolve_pg_hostaddr(host)
+    if hostaddr:
+        return psycopg.connect(conn_str, hostaddr=hostaddr, connect_timeout=connect_timeout)
+    return psycopg.connect(conn_str, connect_timeout=connect_timeout)
 
 
 def normalize_neon_url(url: str) -> str:
@@ -43,13 +85,10 @@ def normalize_neon_url(url: str) -> str:
 
 def is_postgres_accessible() -> bool:
     """Test if configured DATABASE_URL is genuinely reachable in DNS and network."""
-    raw_url = os.getenv("DATABASE_URL")
-    if not raw_url:
+    if not os.getenv("DATABASE_URL"):
         return False
     try:
-        import psycopg
-        conn_str = normalize_neon_url(raw_url)
-        with psycopg.connect(conn_str, connect_timeout=3) as conn:
+        with _connect_postgres(connect_timeout=8) as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT 1;")
                 return True
@@ -77,9 +116,7 @@ def get_connection():
     """Returns a database connection based on active engine."""
     mode = get_driver_mode()
     if mode == "postgres":
-        import psycopg
-        raw_url = os.getenv("DATABASE_URL")
-        return psycopg.connect(normalize_neon_url(raw_url), connect_timeout=8), "postgres"
+        return _connect_postgres(connect_timeout=8), "postgres"
     else:
         conn = sqlite3.connect(SQLITE_DB_PATH, timeout=10.0)
         conn.row_factory = sqlite3.Row
@@ -87,7 +124,11 @@ def get_connection():
 
 
 def check_db_connection() -> dict:
-    """Diagnostic check returning database health, provider, and latency."""
+    """Diagnostic check returning real database health, provider, and latency."""
+    global _active_driver
+    # Re-probe Postgres if a URL is configured and we previously latched onto local fallback during cold wake
+    if _active_driver == "sqlite" and os.getenv("DATABASE_URL"):
+        _active_driver = None
     mode = get_driver_mode()
     start_time = time.time()
     try:

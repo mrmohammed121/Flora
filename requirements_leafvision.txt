@@ -1,0 +1,13 @@
+# Dependencies for FloraScan Agricultural Backbone Extension (BSD-3-Clause TorchVision alternative)
+# Added without upgrading/downgrading existing PyTorch, TorchVision, Flask, NumPy, or OpenCV.
+torch==2.14.1
+torchvision==0.29.1
+numpy==2.5.3
+opencv-python-headless
+pillow==12.3.0
+flask==3.1.3
+scikit-learn==1.10.0
+joblib==1.6.0
+threadpoolctl==3.8.0
+cloudpickle==3.1.3
+narwhals==2.31.0

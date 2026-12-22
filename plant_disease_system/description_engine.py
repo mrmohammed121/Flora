@@ -138,7 +138,12 @@ def build_structured_diagnostic_description(result: dict, cv_obs: dict = None) -
         sci_name = None
     else:
         common_name = crop_name
-        raw_sci = result.get("scientific_name") or host_info.get("botanical_name")
+        raw_sci = (
+            host_info.get("botanical_name")
+            or result.get("species_scientific_name")
+            or (result.get("plant") or {}).get("scientific_name")
+            or result.get("scientific_name")
+        )
         sci_name = raw_sci if raw_sci not in (None, "", "N/A", "Unconfirmed") else None
 
     species_conf = host_info.get("confidence")
