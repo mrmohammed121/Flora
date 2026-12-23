@@ -1,0 +1,169 @@
+{
+  "vite_http": 200,
+  "flask_pid": 11088,
+  "health": {
+    "status": "ready",
+    "primary_model_ready": true,
+    "primary_model_version": null,
+    "supported_species_count": 40,
+    "supported_disease_classes_count": 127,
+    "alt_backbone": null
+  },
+  "crops_count_ex_all": 40,
+  "ram_idle_mb": {
+    "working_set_mb": 344.91,
+    "peak_working_set_mb": 354.96
+  },
+  "ram_after_mb": {
+    "working_set_mb": 423.05,
+    "peak_working_set_mb": 442.92
+  },
+  "upload_predictions": [
+    {
+      "label": "Mango | Gall Midge",
+      "http": 200,
+      "ms": 4150.3,
+      "crop": "Mango",
+      "disease": "Gall Midge",
+      "status": "confirmed",
+      "confidence": 98.16,
+      "condition_category": "pest_damage",
+      "confidence_source": "pytorch_efficientnet_b0_v1.3",
+      "chemical_allowed": false,
+      "pest_detected": true,
+      "affected_area_pct": 7.27
+    },
+    {
+      "label": "Mango | Cutting Weevil",
+      "http": 200,
+      "ms": 3444.0,
+      "crop": "Unknown",
+      "disease": "Image Quality Insufficient",
+      "status": "insufficient_quality",
+      "confidence": null,
+      "condition_category": null,
+      "confidence_source": "none",
+      "chemical_allowed": false,
+      "pest_detected": false,
+      "affected_area_pct": null
+    },
+    {
+      "label": "Guava | Pest Damage",
+      "http": 200,
+      "ms": 15112.2,
+      "crop": "Guava",
+      "disease": "Pest Damage",
+      "status": "confirmed",
+      "confidence": 92.55,
+      "condition_category": "pest_damage",
+      "confidence_source": "pytorch_efficientnet_b0_v1.3",
+      "chemical_allowed": false,
+      "pest_detected": true,
+      "affected_area_pct": 0.0
+    },
+    {
+      "label": "Neem | Leaf Miners",
+      "http": 200,
+      "ms": 7549.3,
+      "crop": "Neem",
+      "disease": "Leaf Miners",
+      "status": "likely",
+      "confidence": 79.53,
+      "condition_category": "pest_damage",
+      "confidence_source": "pytorch_efficientnet_b0_v1.3",
+      "chemical_allowed": false,
+      "pest_detected": true,
+      "affected_area_pct": 0.0
+    },
+    {
+      "label": "Papaya | Ringspot",
+      "http": 200,
+      "ms": 6302.3,
+      "crop": "Papaya",
+      "disease": "Ringspot",
+      "status": "confirmed",
+      "confidence": 93.42,
+      "condition_category": "plant_disease",
+      "confidence_source": "pytorch_efficientnet_b0_v1.3",
+      "chemical_allowed": false,
+      "pest_detected": false,
+      "affected_area_pct": 0.0
+    },
+    {
+      "label": "Coconut | Bud Rot",
+      "http": 200,
+      "ms": 3918.6,
+      "crop": "Coconut",
+      "disease": "Disease Diagnosis Unavailable \u2014 Whole Plant View",
+      "status": "identification_only",
+      "confidence": null,
+      "condition_category": null,
+      "confidence_source": "none_mode1_only",
+      "chemical_allowed": false,
+      "pest_detected": false,
+      "affected_area_pct": 11.04
+    },
+    {
+      "label": "Banana | Sigatoka",
+      "http": 200,
+      "ms": 3275.0,
+      "crop": "Banana",
+      "disease": "Sigatoka Leaf Spot",
+      "status": "confirmed",
+      "confidence": 93.71,
+      "condition_category": "plant_disease",
+      "confidence_source": "pytorch_efficientnet_b0_v1.3",
+      "chemical_allowed": false,
+      "pest_detected": false,
+      "affected_area_pct": 29.63
+    },
+    {
+      "label": "Rose | Black Spot",
+      "http": 200,
+      "ms": 9511.9,
+      "crop": "Rose",
+      "disease": "Black Spot",
+      "status": "confirmed",
+      "confidence": 99.61,
+      "condition_category": "plant_disease",
+      "confidence_source": "pytorch_efficientnet_b0_v1.3",
+      "chemical_allowed": true,
+      "pest_detected": false,
+      "affected_area_pct": 17.25
+    },
+    {
+      "label": "mangooo.webp (external)",
+      "http": 200,
+      "ms": 7877.9,
+      "crop": "Mango",
+      "disease": "Unable to confirm disease",
+      "status": "uncertain",
+      "confidence": 42.21,
+      "condition_category": "unknown_condition",
+      "confidence_source": "pytorch_efficientnet_b0_v1.3",
+      "chemical_allowed": false,
+      "pest_detected": false,
+      "affected_area_pct": 3.01
+    }
+  ],
+  "live_camera_checks": [
+    {
+      "label": "Mango | Gall Midge",
+      "http": 200,
+      "crop": "Mango",
+      "disease": "Gall Midge",
+      "status": "confirmed",
+      "condition_category": "pest_damage",
+      "confidence": 98.24
+    },
+    {
+      "label": "mangooo.webp (external)",
+      "http": 200,
+      "crop": "Uncertain Plant",
+      "disease": "Unable to confirm plant species",
+      "status": "uncertain",
+      "condition_category": null,
+      "confidence": null
+    }
+  ]
+}

@@ -161,13 +161,19 @@ class AltBackbonePredictor:
         primary_sp = top_species[0]["species"]
         primary_sp_conf = top_species[0]["confidence"]
         target_sp = species_override or primary_sp
-        ood_thr = self.meta["ood_threshold"]
-        is_ood = (primary_sp == "Background") or (cos_sim < ood_thr)
-        sp_uncertain = is_ood or (primary_sp_conf < self.cfg["thresholds"]["species_unknown_threshold"])
-
         h_best_i = int(torch.argmax(h_probs).item())
         health_pred = h_labels[h_best_i]
         health_conf = round(float(h_probs[h_best_i]), 4)
+
+        ood_thr = self.meta["ood_threshold"]
+        strong_foliage_match = (
+            primary_sp != "Background"
+            and health_pred != "background"
+            and primary_sp_conf >= 0.85
+            and cos_sim >= max(0.38, ood_thr - 0.12)
+        )
+        is_ood = (primary_sp == "Background") or ((cos_sim < ood_thr) and not strong_foliage_match)
+        sp_uncertain = is_ood or (primary_sp_conf < self.cfg["thresholds"]["species_unknown_threshold"])
 
         # Evaluate species-masked disease distribution strictly over diseases trained for target_sp
         # (prevents impossible cross-species labels such as Broccoli with Apple Scab).

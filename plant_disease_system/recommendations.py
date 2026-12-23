@@ -1117,9 +1117,14 @@ def get_recommendations(
     is_healthy = "healthy" in str(predicted_class or "").lower()
 
     # Description synthesis
+    default_desc = (
+        f"{crop_name} foliage appears healthy with uniform natural pigmentation and no visible infectious lesions or pest feeding damage."
+        if is_healthy
+        else f"{disease_name} affecting {crop_name} foliage."
+    )
     description = DISEASE_DESCRIPTIONS.get(
         desc_key,
-        info.get("morphological_indicators", {}).get("description", f"{disease_name} affecting {crop_name} foliage.")
+        info.get("morphological_indicators", {}).get("description", default_desc)
     )
 
     # 1. Out-of-Distribution or Non-Agricultural Object handling

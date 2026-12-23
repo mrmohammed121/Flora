@@ -1,0 +1,120 @@
+{
+  "test_split_source": "reports/incremental_v13_splits.jsonl (held-out test split only)",
+  "device": "cpu",
+  "v1.2": {
+    "model": "v1.2",
+    "model_version": "FloraScan-Alt-efficientnet_b0-FullGPU-v1.2-Mango",
+    "test_n": 6431,
+    "species_accuracy": 0.5271,
+    "species_accuracy_base_classes": 0.7144,
+    "species_incorrect_high_conf_80_rate": 0.0973,
+    "species_uncertain_rate": 0.3256,
+    "background_ood_rejection_recall": null,
+    "background_exact_recall": null,
+    "disease_n": 4064,
+    "disease_raw_accuracy": 0.7188,
+    "disease_masked_accuracy": 0.7084,
+    "disease_masked_accuracy_base_classes": 0.7084,
+    "disease_incorrect_high_conf_80_rate": 0.0207,
+    "false_healthy_rate_masked": 0.2587,
+    "false_healthy_rate_raw": 0.2735,
+    "pest_test_n": 0,
+    "pest_identification_accuracy": null,
+    "new_class_disease_accuracy": null,
+    "real_world": {
+      "PlantWild_v2_n": 3506,
+      "PlantWild_v2_species_acc": 0.7655447803764974,
+      "PlantWild_v2_disease_acc": 0.6668568168853394,
+      "non_PlantVillage_n": 6336,
+      "non_PlantVillage_species_acc": 0.521780303030303
+    },
+    "eval_seconds": 226.27
+  },
+  "v1.3": {
+    "model": "v1.3",
+    "model_version": "FloraScan-Alt-efficientnet_b0-FullGPU-v1.3-Expanded",
+    "test_n": 6431,
+    "species_accuracy": 0.868,
+    "species_accuracy_base_classes": 0.868,
+    "species_incorrect_high_conf_80_rate": 0.028,
+    "species_uncertain_rate": 0.1427,
+    "background_ood_rejection_recall": null,
+    "background_exact_recall": null,
+    "disease_n": 6333,
+    "disease_raw_accuracy": 0.7913,
+    "disease_masked_accuracy": 0.7883,
+    "disease_masked_accuracy_base_classes": 0.7883,
+    "disease_incorrect_high_conf_80_rate": 0.0248,
+    "false_healthy_rate_masked": 0.0442,
+    "false_healthy_rate_raw": 0.0428,
+    "pest_test_n": 476,
+    "pest_identification_accuracy": 0.9076,
+    "new_class_disease_accuracy": 0.9207,
+    "real_world": {
+      "PlantWild_v2_n": 3506,
+      "PlantWild_v2_species_acc": 0.7749572162007986,
+      "PlantWild_v2_disease_acc": 0.6734169994295494,
+      "non_PlantVillage_n": 6336,
+      "non_PlantVillage_species_acc": 0.8678977272727273
+    },
+    "eval_seconds": 223.1
+  },
+  "mangooo_webp": {
+    "v1.2": {
+      "model_version": "FloraScan-Alt-efficientnet_b0-FullGPU-v1.2-Mango",
+      "raw_species": "Cherry",
+      "species_confidence": 0.4308,
+      "species_uncertain": true,
+      "disease": "Cherry Leaf Spot",
+      "disease_raw": "Cherry | Cherry Leaf Spot",
+      "disease_confidence": 0.4207,
+      "disease_conditional_confidence": 0.9767,
+      "disease_calibration_factor": 0.4308,
+      "health_status": "diseased",
+      "health_confidence": 0.7208,
+      "cosine_similarity": 0.5059,
+      "ood_threshold": 0.4846,
+      "is_ood": false,
+      "unknown_condition": true,
+      "condition_category": "unknown_condition",
+      "is_pest_damage": false
+    },
+    "v1.3": {
+      "model_version": "FloraScan-Alt-efficientnet_b0-FullGPU-v1.3-Expanded",
+      "raw_species": "Cherry",
+      "species_confidence": 0.7041,
+      "species_uncertain": true,
+      "disease": null,
+      "disease_raw": null,
+      "disease_confidence": null,
+      "disease_conditional_confidence": null,
+      "disease_calibration_factor": 0.7041,
+      "health_status": "diseased",
+      "health_confidence": 0.7636,
+      "cosine_similarity": 0.4997,
+      "ood_threshold": 0.5091,
+      "is_ood": true,
+      "unknown_condition": true,
+      "condition_category": "unknown_condition",
+      "is_pest_damage": false
+    }
+  },
+  "camera_vs_upload_consistency": {
+    "v1.2": {
+      "sample_n": 160,
+      "upload_vs_camera_species_agreement": 0.95,
+      "upload_vs_camera_disease_agreement": 0.9187,
+      "mean_cpu_latency_ms": 22.13,
+      "burst3_vs_upload_species_agreement": null,
+      "burst3_vs_upload_disease_agreement": null
+    },
+    "v1.3": {
+      "sample_n": 160,
+      "upload_vs_camera_species_agreement": 0.95,
+      "upload_vs_camera_disease_agreement": 0.9313,
+      "mean_cpu_latency_ms": 23.7,
+      "burst3_vs_upload_species_agreement": 0.9625,
+      "burst3_vs_upload_disease_agreement": 0.9437
+    }
+  }
+}

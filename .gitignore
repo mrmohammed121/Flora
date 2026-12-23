@@ -37,4 +37,5 @@ plant_disease_system/.cache_256px/
 !plant_disease_system/models/florascan_model.pth
 !plant_disease_system/models/alt_backbone_efficientnet_b0.pth
 !plant_disease_system/models/alt_backbone_efficientnet_b0_v12_mango.pth
+!plant_disease_system/models/alt_backbone_efficientnet_b0_v13_expanded.pth
 

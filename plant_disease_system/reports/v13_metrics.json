@@ -1,0 +1,304 @@
+{
+  "model_version": "FloraScan-Alt-efficientnet_b0-FullGPU-v1.3-Expanded",
+  "epochs_trained": 8,
+  "early_stopped_at_epoch": 13,
+  "best_va_loss": 2.2907,
+  "history": [
+    {
+      "epoch": 1,
+      "tr_loss": 1.6211,
+      "va_loss": 2.5598,
+      "va_sp_acc": 0.8895,
+      "va_dis_acc": 0.8036
+    },
+    {
+      "epoch": 2,
+      "tr_loss": 1.3885,
+      "va_loss": 2.4297,
+      "va_sp_acc": 0.8996,
+      "va_dis_acc": 0.8205
+    },
+    {
+      "epoch": 3,
+      "tr_loss": 1.3395,
+      "va_loss": 2.3823,
+      "va_sp_acc": 0.9033,
+      "va_dis_acc": 0.8297
+    },
+    {
+      "epoch": 4,
+      "tr_loss": 1.3042,
+      "va_loss": 2.3414,
+      "va_sp_acc": 0.9024,
+      "va_dis_acc": 0.8366
+    },
+    {
+      "epoch": 5,
+      "tr_loss": 1.2807,
+      "va_loss": 2.3232,
+      "va_sp_acc": 0.9005,
+      "va_dis_acc": 0.841
+    },
+    {
+      "epoch": 6,
+      "tr_loss": 1.2512,
+      "va_loss": 2.3065,
+      "va_sp_acc": 0.905,
+      "va_dis_acc": 0.846
+    },
+    {
+      "epoch": 7,
+      "tr_loss": 1.2364,
+      "va_loss": 2.306,
+      "va_sp_acc": 0.9031,
+      "va_dis_acc": 0.8394
+    },
+    {
+      "epoch": 8,
+      "tr_loss": 1.2028,
+      "va_loss": 2.2907,
+      "va_sp_acc": 0.9022,
+      "va_dis_acc": 0.8416
+    },
+    {
+      "epoch": 9,
+      "tr_loss": 1.217,
+      "va_loss": 2.3253,
+      "va_sp_acc": 0.9024,
+      "va_dis_acc": 0.839
+    },
+    {
+      "epoch": 10,
+      "tr_loss": 1.2113,
+      "va_loss": 2.3302,
+      "va_sp_acc": 0.9033,
+      "va_dis_acc": 0.8337
+    },
+    {
+      "epoch": 11,
+      "tr_loss": 1.2014,
+      "va_loss": 2.3338,
+      "va_sp_acc": 0.9007,
+      "va_dis_acc": 0.837
+    },
+    {
+      "epoch": 12,
+      "tr_loss": 1.1885,
+      "va_loss": 2.32,
+      "va_sp_acc": 0.9014,
+      "va_dis_acc": 0.8412
+    },
+    {
+      "epoch": 13,
+      "tr_loss": 1.1822,
+      "va_loss": 2.3083,
+      "va_sp_acc": 0.9016,
+      "va_dis_acc": 0.8438
+    }
+  ],
+  "split_counts": {
+    "train": 26063,
+    "validation": 4633,
+    "test": 6431
+  },
+  "num_species": 41,
+  "num_diseases": 127,
+  "base_disease_count": 98,
+  "test_species_acc": 0.8667,
+  "test_disease_acc": 0.7943,
+  "mango_false_healthy_rate": 0.0,
+  "new_species_test": {
+    "Coconut": {
+      "acc": 1.0,
+      "n": 866
+    },
+    "Guava": {
+      "acc": 0.9967,
+      "n": 301
+    },
+    "Papaya": {
+      "acc": 0.9981,
+      "n": 519
+    }
+  },
+  "new_disease_test": {
+    "Banana | Cordana Leaf Spot": {
+      "precision": 0.9167,
+      "recall": 0.7333,
+      "f1": 0.8148,
+      "n": 15
+    },
+    "Banana | Pestalotiopsis": {
+      "precision": 0.9,
+      "recall": 1.0,
+      "f1": 0.9474,
+      "n": 18
+    },
+    "Banana | Sigatoka Leaf Spot": {
+      "precision": 0.8,
+      "recall": 0.8,
+      "f1": 0.8,
+      "n": 15
+    },
+    "Coconut | Bud Root Dropping": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "n": 77
+    },
+    "Coconut | Bud Rot": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "n": 71
+    },
+    "Coconut | Gray Leaf Spot": {
+      "precision": 1.0,
+      "recall": 0.9969,
+      "f1": 0.9984,
+      "n": 320
+    },
+    "Coconut | Leaf Rot": {
+      "precision": 0.996,
+      "recall": 1.0,
+      "f1": 0.998,
+      "n": 247
+    },
+    "Coconut | Stem Bleeding": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "n": 151
+    },
+    "Guava | Cercospora Leaf Spot": {
+      "precision": 0.8267,
+      "recall": 0.9254,
+      "f1": 0.8732,
+      "n": 67
+    },
+    "Guava | Healthy": {
+      "precision": 0.9825,
+      "recall": 0.9333,
+      "f1": 0.9573,
+      "n": 60
+    },
+    "Guava | Pest Damage": {
+      "precision": 0.963,
+      "recall": 0.9204,
+      "f1": 0.9412,
+      "n": 113
+    },
+    "Guava | Rust and Pest Damage": {
+      "precision": 0.9833,
+      "recall": 0.9672,
+      "f1": 0.9752,
+      "n": 61
+    },
+    "Mango | Cutting Weevil": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "n": 76
+    },
+    "Mango | Gall Midge": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "n": 75
+    },
+    "Neem | Alternaria Leaf Spot": {
+      "precision": 0.8966,
+      "recall": 0.8966,
+      "f1": 0.8966,
+      "n": 29
+    },
+    "Neem | Dieback": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "n": 26
+    },
+    "Neem | Healthy": {
+      "precision": 0.8049,
+      "recall": 0.8462,
+      "f1": 0.825,
+      "n": 78
+    },
+    "Neem | Leaf Blight": {
+      "precision": 0.8889,
+      "recall": 0.4571,
+      "f1": 0.6038,
+      "n": 35
+    },
+    "Neem | Leaf Miners": {
+      "precision": 0.8182,
+      "recall": 0.8738,
+      "f1": 0.8451,
+      "n": 103
+    },
+    "Neem | Leaf Miners and Powdery Mildew": {
+      "precision": 0.7742,
+      "recall": 0.7742,
+      "f1": 0.7742,
+      "n": 31
+    },
+    "Neem | Powdery Mildew": {
+      "precision": 0.7931,
+      "recall": 0.8415,
+      "f1": 0.8166,
+      "n": 82
+    },
+    "Papaya | Anthracnose": {
+      "precision": 0.8636,
+      "recall": 0.7308,
+      "f1": 0.7917,
+      "n": 26
+    },
+    "Papaya | Bacterial Spot": {
+      "precision": 0.7381,
+      "recall": 0.9688,
+      "f1": 0.8378,
+      "n": 32
+    },
+    "Papaya | Healthy": {
+      "precision": 0.7976,
+      "recall": 0.7976,
+      "f1": 0.7976,
+      "n": 84
+    },
+    "Papaya | Leaf Curl": {
+      "precision": 0.9298,
+      "recall": 0.9464,
+      "f1": 0.9381,
+      "n": 112
+    },
+    "Papaya | Mealybug": {
+      "precision": 0.963,
+      "recall": 0.9286,
+      "f1": 0.9455,
+      "n": 28
+    },
+    "Papaya | Mite Disease": {
+      "precision": 0.9012,
+      "recall": 0.9012,
+      "f1": 0.9012,
+      "n": 81
+    },
+    "Papaya | Mosaic": {
+      "precision": 0.88,
+      "recall": 0.8354,
+      "f1": 0.8571,
+      "n": 79
+    },
+    "Papaya | Ringspot": {
+      "precision": 0.9452,
+      "recall": 0.8961,
+      "f1": 0.92,
+      "n": 77
+    }
+  },
+  "species_temperature": 0.8052602410316467,
+  "disease_temperature": 0.8563302159309387,
+  "ood_cosine_threshold": 0.5091,
+  "checkpoint": "/content/florascan_v13_work/alt_backbone_efficientnet_b0_v13_expanded.pth"
+}

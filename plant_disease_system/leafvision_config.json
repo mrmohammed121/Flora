@@ -20,7 +20,8 @@
       "weights_source": "torchvision.models.EfficientNet_B0_Weights.IMAGENET1K_V1",
       "license": "BSD-3-Clause",
       "embed_dim": 1280,
-      "checkpoint_path": "models/alt_backbone_efficientnet_b0_v12_mango.pth",
+      "checkpoint_path": "models/alt_backbone_efficientnet_b0_v13_expanded.pth",
+      "class_mapping_path": "leafvision_class_mapping_v13.json",
       "preprocessing": "imagenet"
     },
     "resnet18": {
@@ -70,6 +71,6 @@
     "ood_cosine_default": 0.45,
     "disease_joint_calibration": "conditional_disease_prob_x_species_prob"
   },
-  "class_mapping_path": "leafvision_class_mapping.json",
-  "dataset_manifest_path": "reports/clean_unified_splits.jsonl"
+  "class_mapping_path": "leafvision_class_mapping_v13.json",
+  "dataset_manifest_path": "reports/incremental_v13_splits.jsonl"
 }

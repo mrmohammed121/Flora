@@ -1,0 +1,298 @@
+{
+  "base_manifest_rows": 21943,
+  "base_mapping_version": "1.2.0",
+  "datasets": {
+    "MangoLeafBD_pests": {
+      "raw_images": 1000,
+      "valid": 999,
+      "invalid": 0,
+      "duplicate_sha": 0,
+      "too_small": 1,
+      "classes": {
+        "Mango | Gall Midge": 499,
+        "Mango | Cutting Weevil": 500
+      }
+    },
+    "Neem": {
+      "raw_images": 2544,
+      "valid": 2544,
+      "invalid": 0,
+      "duplicate_sha": 0,
+      "too_small": 0,
+      "classes": {
+        "Neem | Alternaria Leaf Spot": 191,
+        "Neem | Leaf Miners and Powdery Mildew": 203,
+        "Neem | Leaf Miners": 682,
+        "Neem | Powdery Mildew": 544,
+        "Neem | Dieback": 174,
+        "Neem | Leaf Blight": 231,
+        "Neem | Healthy": 519
+      }
+    },
+    "Guava": {
+      "raw_images": 2015,
+      "valid": 2002,
+      "invalid": 0,
+      "duplicate_sha": 13,
+      "too_small": 0,
+      "classes": {
+        "Guava | Pest Damage": 751,
+        "Guava | Rust and Pest Damage": 404,
+        "Guava | Cercospora Leaf Spot": 447,
+        "Guava | Healthy": 400
+      }
+    },
+    "Banana": {
+      "raw_images": 424,
+      "valid": 424,
+      "invalid": 0,
+      "duplicate_sha": 0,
+      "too_small": 0,
+      "classes": {
+        "Banana | Cordana Leaf Spot": 100,
+        "Banana | Healthy": 107,
+        "Banana | Pestalotiopsis": 117,
+        "Banana | Sigatoka Leaf Spot": 100
+      }
+    },
+    "Papaya": {
+      "raw_images": 3626,
+      "valid": 3451,
+      "invalid": 0,
+      "duplicate_sha": 175,
+      "too_small": 0,
+      "classes": {
+        "Papaya | Anthracnose": 173,
+        "Papaya | Bacterial Spot": 214,
+        "Papaya | Leaf Curl": 742,
+        "Papaya | Healthy": 558,
+        "Papaya | Mealybug": 182,
+        "Papaya | Mite Disease": 541,
+        "Papaya | Mosaic": 526,
+        "Papaya | Ringspot": 515
+      }
+    },
+    "Coconut": {
+      "raw_images": 5798,
+      "valid": 5764,
+      "invalid": 0,
+      "duplicate_sha": 34,
+      "too_small": 0,
+      "classes": {
+        "Coconut | Bud Root Dropping": 514,
+        "Coconut | Bud Rot": 470,
+        "Coconut | Gray Leaf Spot": 2132,
+        "Coconut | Leaf Rot": 1642,
+        "Coconut | Stem Bleeding": 1006
+      }
+    }
+  },
+  "excluded": {
+    "Pomegranate": "Fruit-only dataset (10.17632/b6s2rkpmvh.1); excluded from leaf training.",
+    "Onion": "Not downloaded in this run; requires bulb-only filtering before foliar ingestion.",
+    "Hibiscus": "Large multi-crop archive (3.4 GB) not downloaded in this run; subset verification still pending.",
+    "Okra": "No verified Mendeley DOI confirmed."
+  },
+  "new_rows": 15184,
+  "total_rows": 37127,
+  "new_species": [
+    "Coconut",
+    "Guava",
+    "Papaya"
+  ],
+  "new_classes": [
+    "Banana | Cordana Leaf Spot",
+    "Banana | Pestalotiopsis",
+    "Banana | Sigatoka Leaf Spot",
+    "Coconut | Bud Root Dropping",
+    "Coconut | Bud Rot",
+    "Coconut | Gray Leaf Spot",
+    "Coconut | Leaf Rot",
+    "Coconut | Stem Bleeding",
+    "Guava | Cercospora Leaf Spot",
+    "Guava | Healthy",
+    "Guava | Pest Damage",
+    "Guava | Rust and Pest Damage",
+    "Mango | Cutting Weevil",
+    "Mango | Gall Midge",
+    "Neem | Alternaria Leaf Spot",
+    "Neem | Dieback",
+    "Neem | Healthy",
+    "Neem | Leaf Blight",
+    "Neem | Leaf Miners",
+    "Neem | Leaf Miners and Powdery Mildew",
+    "Neem | Powdery Mildew",
+    "Papaya | Anthracnose",
+    "Papaya | Bacterial Spot",
+    "Papaya | Healthy",
+    "Papaya | Leaf Curl",
+    "Papaya | Mealybug",
+    "Papaya | Mite Disease",
+    "Papaya | Mosaic",
+    "Papaya | Ringspot"
+  ],
+  "pest_classes": [
+    "Guava | Pest Damage",
+    "Mango | Cutting Weevil",
+    "Mango | Gall Midge",
+    "Neem | Leaf Miners",
+    "Papaya | Mealybug",
+    "Papaya | Mite Disease"
+  ],
+  "class_splits": {
+    "Banana | Cordana Leaf Spot": {
+      "train": 70,
+      "validation": 15,
+      "test": 15
+    },
+    "Banana | Healthy": {
+      "train": 75,
+      "validation": 16,
+      "test": 16
+    },
+    "Banana | Pestalotiopsis": {
+      "train": 81,
+      "validation": 18,
+      "test": 18
+    },
+    "Banana | Sigatoka Leaf Spot": {
+      "train": 70,
+      "validation": 15,
+      "test": 15
+    },
+    "Coconut | Bud Root Dropping": {
+      "train": 360,
+      "validation": 77,
+      "test": 77
+    },
+    "Coconut | Bud Rot": {
+      "train": 328,
+      "validation": 71,
+      "test": 71
+    },
+    "Coconut | Gray Leaf Spot": {
+      "train": 1492,
+      "validation": 320,
+      "test": 320
+    },
+    "Coconut | Leaf Rot": {
+      "train": 1148,
+      "validation": 247,
+      "test": 247
+    },
+    "Coconut | Stem Bleeding": {
+      "train": 704,
+      "validation": 151,
+      "test": 151
+    },
+    "Guava | Cercospora Leaf Spot": {
+      "train": 313,
+      "validation": 67,
+      "test": 67
+    },
+    "Guava | Healthy": {
+      "train": 280,
+      "validation": 60,
+      "test": 60
+    },
+    "Guava | Pest Damage": {
+      "train": 525,
+      "validation": 113,
+      "test": 113
+    },
+    "Guava | Rust and Pest Damage": {
+      "train": 282,
+      "validation": 61,
+      "test": 61
+    },
+    "Mango | Cutting Weevil": {
+      "train": 348,
+      "validation": 76,
+      "test": 76
+    },
+    "Mango | Gall Midge": {
+      "train": 349,
+      "validation": 75,
+      "test": 75
+    },
+    "Neem | Alternaria Leaf Spot": {
+      "train": 133,
+      "validation": 29,
+      "test": 29
+    },
+    "Neem | Dieback": {
+      "train": 122,
+      "validation": 26,
+      "test": 26
+    },
+    "Neem | Healthy": {
+      "train": 363,
+      "validation": 78,
+      "test": 78
+    },
+    "Neem | Leaf Blight": {
+      "train": 161,
+      "validation": 35,
+      "test": 35
+    },
+    "Neem | Leaf Miners": {
+      "train": 476,
+      "validation": 103,
+      "test": 103
+    },
+    "Neem | Leaf Miners and Powdery Mildew": {
+      "train": 141,
+      "validation": 31,
+      "test": 31
+    },
+    "Neem | Powdery Mildew": {
+      "train": 380,
+      "validation": 82,
+      "test": 82
+    },
+    "Papaya | Anthracnose": {
+      "train": 121,
+      "validation": 26,
+      "test": 26
+    },
+    "Papaya | Bacterial Spot": {
+      "train": 150,
+      "validation": 32,
+      "test": 32
+    },
+    "Papaya | Healthy": {
+      "train": 390,
+      "validation": 84,
+      "test": 84
+    },
+    "Papaya | Leaf Curl": {
+      "train": 518,
+      "validation": 112,
+      "test": 112
+    },
+    "Papaya | Mealybug": {
+      "train": 126,
+      "validation": 28,
+      "test": 28
+    },
+    "Papaya | Mite Disease": {
+      "train": 379,
+      "validation": 81,
+      "test": 81
+    },
+    "Papaya | Mosaic": {
+      "train": 368,
+      "validation": 79,
+      "test": 79
+    },
+    "Papaya | Ringspot": {
+      "train": 360,
+      "validation": 78,
+      "test": 77
+    }
+  },
+  "v13_mapping": "C:\\Users\\abhis\\Downloads\\WDC\\plant_disease_system\\leafvision_class_mapping_v13.json",
+  "v13_manifest": "C:\\Users\\abhis\\Downloads\\WDC\\plant_disease_system\\reports\\incremental_v13_splits.jsonl",
+  "v13_zip": "C:\\Users\\abhis\\Downloads\\WDC\\plant_disease_system\\florascan_v13_incremental_dataset.zip",
+  "v13_zip_mb": 2809.9
+}

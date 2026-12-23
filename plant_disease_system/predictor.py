@@ -1124,7 +1124,7 @@ class FloraScanPredictor:
             thr = float(v2_probe.get("ood_threshold") or 0.0)
         except (TypeError, ValueError):
             return False
-        return cos >= thr
+        return bool(v2_probe.get("in_distribution")) and cos >= max(0.35, thr - 0.12)
 
     @classmethod
     def _alt_species_has_disease_labels(cls, species_name: str, v2_probe: dict) -> bool:
@@ -2101,14 +2101,14 @@ class FloraScanPredictor:
                     )
                 )
                 # Prevent unseen real-world crops (Mango, Neem, Hibiscus, Guava, etc.) or OOD images from being forced into Citrus/Rose offline
-                if v2_cos < (v2_thr - 0.05) and global_best_conf < 0.75 and not user_override:
+                if (not v2_probe.get("in_distribution")) and v2_cos < (v2_thr - 0.05) and global_best_conf < 0.75 and not user_override:
                     is_ood = True
                 elif (
                     not user_override
                     and not (crop and crop.lower() not in ["all", "any", "unknown", ""])
                     and v2_sp not in ("Background",)
                     and self._alt_probe_authoritative(v2_probe)
-                    and v2_cos >= v2_thr
+                    and (v2_probe.get("in_distribution") if v2_probe.get("is_alt_backbone") else (v2_cos >= v2_thr))
                     and v2_margin_ok
                     and (
                         v2_sp_only_accept
@@ -2223,7 +2223,7 @@ class FloraScanPredictor:
                     v2_in_dist_ambig = bool(
                         v2_probe
                         and v2_probe.get("is_alt_backbone")
-                        and float(v2_probe.get("cosine_similarity") or 0.0) >= float(v2_probe.get("ood_threshold") or 0.488)
+                        and v2_probe.get("in_distribution")
                         and v2_probe.get("species") not in ("Background", None)
                         and (not v2_probe.get("is_v1_disease_host") or global_host not in v2_top2)
                     )
@@ -2337,7 +2337,7 @@ class FloraScanPredictor:
             else:
                 v2_offline_reliable = bool(
                     v2_probe
-                    and v2_probe.get("cosine_similarity", 0.0) >= v2_probe.get("ood_threshold", 0.458)
+                    and (v2_probe.get("in_distribution") if v2_probe.get("is_alt_backbone") else (v2_probe.get("cosine_similarity", 0.0) >= v2_probe.get("ood_threshold", 0.458)))
                     and v2_probe.get("species_confidence", 0.0) >= 0.48
                     and v2_probe.get("is_v1_disease_host")
                     and (
@@ -2373,7 +2373,7 @@ class FloraScanPredictor:
                     v2_in_dist_ambig = bool(
                         v2_probe
                         and v2_probe.get("is_alt_backbone")
-                        and float(v2_probe.get("cosine_similarity") or 0.0) >= float(v2_probe.get("ood_threshold") or 0.488)
+                        and v2_probe.get("in_distribution")
                         and v2_probe.get("species") not in ("Background", None)
                         and (not v2_probe.get("is_v1_disease_host") or global_host not in v2_top2)
                     )

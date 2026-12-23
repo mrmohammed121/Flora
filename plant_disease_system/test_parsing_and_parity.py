@@ -425,15 +425,21 @@ class TestParsingFusionAndCameraParity(unittest.TestCase):
         mango = get_species_capabilities("Mango")
         self.assertTrue(mango["species_identification"])
         self.assertTrue(mango["disease_identification"])
+        self.assertTrue(mango["pest_identification"])
+        self.assertEqual(set(mango["trained_pests"]), {"Cutting Weevil", "Gall Midge"})
         self.assertFalse(mango["prescription_available"])
         self.assertEqual(mango["treatment_availability"], "general_management")
         self.assertEqual(len(mango["trained_diseases"]), 6)
 
-        for sp_only in ("Hibiscus", "Neem"):
-            caps = get_species_capabilities(sp_only)
-            self.assertTrue(caps["species_identification"])
-            self.assertFalse(caps["disease_identification"])
-            self.assertFalse(caps["prescription_available"])
+        hibiscus = get_species_capabilities("Hibiscus")
+        self.assertTrue(hibiscus["species_identification"])
+        self.assertFalse(hibiscus["disease_identification"])
+        self.assertFalse(hibiscus["prescription_available"])
+
+        for expanded_sp in ("Neem", "Guava", "Papaya", "Coconut", "Banana"):
+            ecaps = get_species_capabilities(expanded_sp)
+            self.assertTrue(ecaps["species_identification"], expanded_sp)
+            self.assertTrue(ecaps["disease_identification"], expanded_sp)
 
         broccoli = get_species_capabilities("Broccoli")
         self.assertTrue(broccoli["species_identification"])
@@ -450,16 +456,18 @@ class TestParsingFusionAndCameraParity(unittest.TestCase):
         self.assertEqual(h_resp.status_code, 200)
         h = h_resp.get_json()
         self.assertTrue(h.get("primary_model_ready"))
-        self.assertEqual(h.get("supported_species_count"), 37)
-        self.assertEqual(h.get("supported_disease_classes_count"), 98)
+        self.assertEqual(h.get("supported_species_count"), 40)
+        self.assertEqual(h.get("supported_disease_classes_count"), 127)
         self.assertIn("Broccoli", h.get("supported_hosts", []))
+        self.assertIn("Guava", h.get("supported_hosts", []))
 
         c_resp = self.client.get("/api/crops")
         self.assertEqual(c_resp.status_code, 200)
         c = c_resp.get_json()
         self.assertIn("Broccoli", c.get("crops", []))
         self.assertIn("Rice", c.get("crops", []))
-        self.assertEqual(len([x for x in c.get("crops", []) if x != "All"]), 37)
+        self.assertIn("Papaya", c.get("crops", []))
+        self.assertEqual(len([x for x in c.get("crops", []) if x != "All"]), 40)
 
         # Verify every canonical taxonomy entry validates cleanly against its own scientific name (Broccoli, Cauliflower, etc.)
         from species_resolver import _TAXONOMY_ENTRIES, _to_public_profile, validate_canonical_identity

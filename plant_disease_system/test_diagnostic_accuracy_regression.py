@@ -117,14 +117,22 @@ class TestFloraScanDiagnosticRegression(unittest.TestCase):
             self.assertFalse(res["chemical_treatments_allowed"])
 
     def test_03_unsupported_species_offline_rejected_safely(self):
+        # Hibiscus remains species-only (no disease classes trained) -> unsupported_species
+        hib_paths = sorted(glob.glob(os.path.join(BASE_DIR, "raw_species_pilot", "Hibiscus", "*.jpg")))
+        with open(hib_paths[0], "rb") as f:
+            raw_hib = f.read()
+        res_hib = self.predictor.predict(raw_hib, skip_vision=True)
+        self.assertEqual(res_hib["crop"], "Hibiscus")
+        self.assertEqual(res_hib["status"], "unsupported_species")
+        self.assertFalse(res_hib["chemical_treatments_allowed"])
+
+        # Neem gained trained disease/pest labels in v1.3 and must identify as Neem (never Citrus or Rose)
         neem_paths = sorted(glob.glob(os.path.join(BASE_DIR, "raw_species_pilot", "Neem", "*.jpg")))
         with open(neem_paths[0], "rb") as f:
             raw = f.read()
         res = self.predictor.predict(raw, skip_vision=True)
         self.assertEqual(res["crop"], "Neem")
-        self.assertEqual(res["status"], "unsupported_species")
-        self.assertFalse(res["chemical_treatments_allowed"])
-        self.assertNotEqual(res["crop"], "Citrus")
+        self.assertNotIn(res["crop"], ("Citrus", "Rose"))
 
     def test_04_yellow_leaf_detected_without_green_pixels(self):
         y_img = np.full((256, 256, 3), 235, dtype=np.uint8)

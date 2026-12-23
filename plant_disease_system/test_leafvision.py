@@ -44,8 +44,8 @@ class TestLeafVisionAlternative(unittest.TestCase):
         self.assertIsInstance(cfg["enable_alt_backbone"], bool)
         with open(os.path.join(BASE_DIR, cfg["class_mapping_path"]), "r", encoding="utf-8") as f:
             mp = json.load(f)
-        self.assertEqual(mp["num_species"], 38)
-        self.assertEqual(mp["num_diseases"], 98)
+        self.assertEqual(mp["num_species"], 41)
+        self.assertEqual(mp["num_diseases"], 127)
         self.assertEqual(mp["health_labels"], ["background", "diseased", "healthy"])
 
     def test_03_preprocessing_exif_rgb_and_roi_preserve(self):

@@ -1,0 +1,196 @@
+{
+  "validation_sample": 295,
+  "species_acc": 0.7525,
+  "disease_acc": 0.6886,
+  "species_ece": 0.0688,
+  "disease_ece": 0.0502,
+  "species_bins": [
+    {
+      "range": [
+        0,
+        0.3
+      ],
+      "n": 19,
+      "mean_conf": 0.239,
+      "acc": 0.421
+    },
+    {
+      "range": [
+        0.3,
+        0.42
+      ],
+      "n": 16,
+      "mean_conf": 0.36,
+      "acc": 0.312
+    },
+    {
+      "range": [
+        0.42,
+        0.55
+      ],
+      "n": 33,
+      "mean_conf": 0.477,
+      "acc": 0.424
+    },
+    {
+      "range": [
+        0.55,
+        0.7
+      ],
+      "n": 27,
+      "mean_conf": 0.616,
+      "acc": 0.667
+    },
+    {
+      "range": [
+        0.7,
+        0.85
+      ],
+      "n": 27,
+      "mean_conf": 0.779,
+      "acc": 0.667
+    },
+    {
+      "range": [
+        0.85,
+        1.01
+      ],
+      "n": 173,
+      "mean_conf": 0.964,
+      "acc": 0.919
+    }
+  ],
+  "disease_bins": [
+    {
+      "range": [
+        0,
+        0.3
+      ],
+      "n": 35,
+      "mean_conf": 0.218,
+      "acc": 0.2
+    },
+    {
+      "range": [
+        0.3,
+        0.5
+      ],
+      "n": 35,
+      "mean_conf": 0.417,
+      "acc": 0.457
+    },
+    {
+      "range": [
+        0.5,
+        0.65
+      ],
+      "n": 36,
+      "mean_conf": 0.585,
+      "acc": 0.556
+    },
+    {
+      "range": [
+        0.65,
+        0.8
+      ],
+      "n": 29,
+      "mean_conf": 0.735,
+      "acc": 0.69
+    },
+    {
+      "range": [
+        0.8,
+        0.95
+      ],
+      "n": 42,
+      "mean_conf": 0.902,
+      "acc": 0.833
+    },
+    {
+      "range": [
+        0.95,
+        1.01
+      ],
+      "n": 96,
+      "mean_conf": 0.98,
+      "acc": 0.938
+    }
+  ],
+  "high_conf_wrong_disease_count": 13,
+  "high_conf_wrong_examples": [
+    {
+      "path": "C:\\Users\\abhis\\Downloads\\plantwild\\plantwild\\images\\bean rust\\26.jpg",
+      "true": "Bean | Bean Rust",
+      "pred": "Brinjal / Eggplant | Cercospora Leaf Spot",
+      "conf": 0.8136,
+      "sp_conf": 0.6044
+    },
+    {
+      "path": "C:\\Users\\abhis\\Downloads\\plantwild\\plantwild\\images\\broccoli downy mildew\\google_0050.jpg",
+      "true": "Broccoli | Downy Mildew",
+      "pred": "Cabbage | Alternaria Leaf Spot",
+      "conf": 0.8059,
+      "sp_conf": 0.7492
+    },
+    {
+      "path": "C:\\Users\\abhis\\Downloads\\plantwild\\plantwild\\images\\cauliflower alternaria leaf spot\\google_0208.jpg",
+      "true": "Cauliflower | Alternaria Leaf Spot",
+      "pred": "Cabbage | Alternaria Leaf Spot",
+      "conf": 0.9899,
+      "sp_conf": 0.9871
+    },
+    {
+      "path": "C:\\Users\\abhis\\Downloads\\plantwild\\plantwild\\images\\cherry leaf spot\\google_0397.jpg",
+      "true": "Cherry | Cherry Leaf Spot",
+      "pred": "Blueberry | Blueberry Rust",
+      "conf": 0.952,
+      "sp_conf": 0.966
+    },
+    {
+      "path": "C:\\Users\\abhis\\Downloads\\plantwild\\plantwild\\images\\garlic leaf\\google_0051.jpg",
+      "true": "Garlic | Healthy",
+      "pred": "Garlic | Garlic Rust",
+      "conf": 0.9825,
+      "sp_conf": 0.9971
+    },
+    {
+      "path": "C:\\Users\\abhis\\Downloads\\plantwild\\plantwild\\images\\ginger leaf spot\\62.jpg",
+      "true": "Ginger | Leaf Spot",
+      "pred": "Garlic | Leaf Blight",
+      "conf": 0.8549,
+      "sp_conf": 0.8036
+    },
+    {
+      "path": "C:\\Users\\abhis\\Downloads\\plantwild\\plantwild\\images\\peach leaf\\google_0328.jpg",
+      "true": "Peach | Healthy",
+      "pred": "Apple | Healthy",
+      "conf": 0.9788,
+      "sp_conf": 0.9386
+    },
+    {
+      "path": "C:\\Users\\abhis\\Downloads\\plantwild\\plantwild\\images\\plum leaf\\35.jpg",
+      "true": "Plum | Healthy",
+      "pred": "Cherry | Healthy",
+      "conf": 0.9146,
+      "sp_conf": 0.8761
+    },
+    {
+      "path": "C:\\Users\\abhis\\Downloads\\plantwild\\plantwild\\images\\potato early blight\\47.jpg",
+      "true": "Potato | Early Blight",
+      "pred": "Potato | Late Blight",
+      "conf": 0.9069,
+      "sp_conf": 0.9794
+    },
+    {
+      "path": "C:\\Users\\abhis\\Downloads\\plantwild\\plantwild\\images\\rice sheath blight\\140.jpg",
+      "true": "Rice | Sheath Blight",
+      "pred": "Rice | Rice Blast",
+      "conf": 0.9904,
+      "sp_conf": 0.9831
+    }
+  ],
+  "ood_flagged": 23,
+  "ood_threshold": 0.4846,
+  "species_temperature": 0.8903999328613281,
+  "disease_temperature": 0.9373103380203247
+}
